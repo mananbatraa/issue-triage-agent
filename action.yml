@@ -7,7 +7,7 @@ branding:
 
 inputs:
   anthropic-api-key:
-    description: Anthropic API key. Not needed with `agent: heuristic`.
+    description: 'Anthropic API key. Not needed with "agent: heuristic".'
     required: false
   github-token:
     description: Token used for labels, comments and pull requests.

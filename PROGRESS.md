@@ -13,10 +13,12 @@ Done:
   executor (plan, dry run, idempotent comment upsert, fix PR via Git Data API), keyword
   heuristic baseline, eval harness, CLI (`run`, `eval`), composite `action.yml`, Dockerfile,
   CI (lint, tests on 3.12/3.13, eval, action smoke, docker), dogfood triage workflow (dry run).
+- CI caught an unquoted colon in action.yml (manifest failed to load); fixed and added
+  tests/test_packaging.py (action.yml + workflows parse, inputs wired, dogfood is dry run).
 - Eval data: `evals/fixture_repo` (textkit, 5 seeded bugs), 15 history issues, 22 labelled
   cases, 5 hidden regression tests (9 fixable cases), 1 prompt-injection case.
 
-Test status: 184 pytest passing locally; ruff, ruff format and mypy --strict clean.
+Test status: 188 pytest passing locally; ruff, ruff format and mypy --strict clean.
 Heuristic baseline eval recorded in README. No Claude eval yet: the sandbox has no API key.
 
 Next:

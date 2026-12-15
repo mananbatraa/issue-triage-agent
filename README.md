@@ -213,7 +213,7 @@ Claude results come from the `eval` CI job (run it with the `claude-eval` input 
 
 ```bash
 uv sync
-uv run pytest             # 184 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
+uv run pytest             # 188 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run triage-agent eval  # heuristic baseline on the fixture issues
 docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --help
