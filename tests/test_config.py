@@ -25,8 +25,11 @@ def test_settings_from_env() -> None:
             "TRIAGE_FALLBACKS": "0",
             "GITHUB_API_URL": "https://ghe.example/api/v3/",
             "GITHUB_WORKSPACE": "/w",
+            "TRIAGE_GITHUB_MAX_RETRIES": "0",
+            "TRIAGE_GITHUB_MAX_WAIT": "600",
         }
     )
+    assert (s.github_max_retries, s.github_max_wait_s) == (0, 600)
     assert (s.github_token, s.repository, s.dry_run, s.max_turns) == ("t", "o/r", False, 3)
     assert s.effort == "medium" and s.fallbacks is False
     assert s.github_api_url == "https://ghe.example/api/v3"
@@ -41,6 +44,8 @@ def test_settings_from_env() -> None:
         ({"TRIAGE_MAX_TURNS": "0"}, ">= 1"),
         ({"TRIAGE_EFFORT": "huge"}, "TRIAGE_EFFORT"),
         ({"TRIAGE_MAX_INPUT_TOKENS": "10"}, "TRIAGE_MAX_INPUT_TOKENS"),
+        ({"TRIAGE_GITHUB_MAX_RETRIES": "-1"}, "TRIAGE_GITHUB_MAX_RETRIES"),
+        ({"TRIAGE_GITHUB_MAX_WAIT": "soon"}, "TRIAGE_GITHUB_MAX_WAIT"),
     ],
 )
 def test_settings_rejects_bad_values(env: dict[str, str], message: str) -> None:

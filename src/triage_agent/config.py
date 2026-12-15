@@ -54,6 +54,8 @@ class Settings(BaseModel):
     dry_run: bool = True
     workspace: Path = Path()
     test_timeout_s: int = 300
+    github_max_retries: int = 4
+    github_max_wait_s: int = 90
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -78,6 +80,12 @@ class Settings(BaseModel):
             dry_run=_bool(e.get("TRIAGE_DRY_RUN", "true"), "TRIAGE_DRY_RUN"),
             workspace=Path(e.get("GITHUB_WORKSPACE", ".")),
             test_timeout_s=_int(e.get("TRIAGE_TEST_TIMEOUT", "300"), "TRIAGE_TEST_TIMEOUT", 1),
+            github_max_retries=_int(
+                e.get("TRIAGE_GITHUB_MAX_RETRIES", "4"), "TRIAGE_GITHUB_MAX_RETRIES", 0
+            ),
+            github_max_wait_s=_int(
+                e.get("TRIAGE_GITHUB_MAX_WAIT", "90"), "TRIAGE_GITHUB_MAX_WAIT", 0
+            ),
         )
 
 

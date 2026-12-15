@@ -1,6 +1,7 @@
 import base64
 import json
 from collections.abc import Callable
+from typing import Any
 
 import httpx2 as httpx
 import pytest
@@ -10,14 +11,27 @@ from triage_agent.github import GitHubError, RestGitHub
 Handler = Callable[[httpx.Request], httpx.Response]
 
 
-def client(handler: Handler) -> tuple[RestGitHub, list[httpx.Request]]:
+sleeps: list[float] = []
+NOW = 1_700_000_000.0
+
+
+def client(handler: Handler, **kw: Any) -> tuple[RestGitHub, list[httpx.Request]]:
     seen: list[httpx.Request] = []
+    sleeps.clear()
 
     def record(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         return handler(request)
 
-    return RestGitHub("o/r", "tok", transport=httpx.MockTransport(record)), seen
+    gh = RestGitHub(
+        "o/r",
+        "tok",
+        transport=httpx.MockTransport(record),
+        sleep=sleeps.append,
+        clock=lambda: NOW,
+        **kw,
+    )
+    return gh, seen
 
 
 def test_rejects_bad_repository() -> None:
@@ -105,20 +119,123 @@ def test_write_calls() -> None:
 
 
 def test_errors_raise() -> None:
-    gh, _ = client(lambda req: httpx.Response(403, text="rate limited"))
+    gh, seen = client(lambda req: httpx.Response(403, text="Resource not accessible"))
     with pytest.raises(GitHubError) as info:
         gh.get_issue(1)
-    assert info.value.status == 403 and "rate limited" in str(info.value)
-    gh2, _ = client(lambda req: httpx.Response(500, text="boom"))
+    assert info.value.status == 403 and "not accessible" in str(info.value)
+    assert len(seen) == 1 and sleeps == []  # a permission error is not retried
+    gh2, seen2 = client(lambda req: httpx.Response(500, text="boom"))
     with pytest.raises(GitHubError):
         gh2.remove_label(1, "x")
+    assert len(seen2) == 5 and sleeps == [1.0, 2.0, 4.0, 8.0]
 
     def broken(req: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("down", request=req)
 
-    gh3, _ = client(broken)
+    gh3, seen3 = client(broken, max_retries=1)
     with pytest.raises(GitHubError, match="down"):
         gh3.default_branch()
+    assert len(seen3) == 2
+
+
+def flaky(*responses: httpx.Response) -> Handler:
+    queue = list(responses)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+    return handler
+
+
+OK_COMMENT = httpx.Response(201, json={"id": 9})
+
+
+@pytest.mark.parametrize(
+    ("limited", "wait"),
+    [
+        (httpx.Response(429, headers={"retry-after": "7"}), 7.0),
+        (httpx.Response(403, headers={"retry-after": "3"}, text="secondary rate limit"), 3.0),
+        (
+            httpx.Response(
+                403,
+                headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": str(int(NOW) + 20)},
+                text="API rate limit exceeded",
+            ),
+            21.0,
+        ),
+        (httpx.Response(403, text="You have exceeded a secondary rate limit"), 60.0),
+        (httpx.Response(429), 60.0),
+    ],
+)
+def test_rate_limits_are_waited_out_even_for_posts(limited: httpx.Response, wait: float) -> None:
+    gh, seen = client(flaky(limited, OK_COMMENT))
+    assert gh.create_comment(1, "hi") == 9
+    assert len(seen) == 2 and sleeps == [wait]
+
+
+def test_secondary_limit_backs_off_exponentially() -> None:
+    limited = httpx.Response(403, text="secondary rate limit")
+    gh, _ = client(flaky(limited, limited, OK_COMMENT), max_wait_s=600)
+    assert gh.create_comment(1, "hi") == 9
+    assert sleeps == [60.0, 120.0]
+
+
+def test_long_rate_limit_fails_fast() -> None:
+    reset = str(int(NOW) + 3600)
+    limited = httpx.Response(
+        403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": reset}
+    )
+    gh, seen = client(flaky(limited, OK_COMMENT))
+    with pytest.raises(GitHubError, match="longer than the 90s"):
+        gh.create_comment(1, "hi")
+    assert len(seen) == 1 and sleeps == []
+
+
+def test_rate_limit_gives_up_after_max_retries() -> None:
+    gh, seen = client(lambda req: httpx.Response(429, headers={"retry-after": "1"}), max_retries=2)
+    with pytest.raises(GitHubError, match="gave up"):
+        gh.get_issue(1)
+    assert len(seen) == 3 and sleeps == [1.0, 1.0]
+
+
+def test_unparseable_retry_after_uses_the_documented_minute() -> None:
+    limited = httpx.Response(429, headers={"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"})
+    gh, _ = client(flaky(limited, OK_COMMENT))
+    assert gh.create_comment(1, "hi") == 9
+    assert sleeps == [60.0]
+
+
+def test_server_errors_retry_reads_but_not_creates() -> None:
+    gh, seen = client(
+        flaky(httpx.Response(502), httpx.Response(200, json={"default_branch": "dev"}))
+    )
+    assert gh.default_branch() == "dev"
+    assert len(seen) == 2 and sleeps == [1.0]
+    # A 502 on POST may come after GitHub created the comment: resending could post it twice.
+    gh2, seen2 = client(flaky(httpx.Response(502), OK_COMMENT))
+    with pytest.raises(GitHubError) as info:
+        gh2.create_comment(1, "hi")
+    assert info.value.status == 502 and len(seen2) == 1
+
+
+def test_network_errors_retry_only_idempotent_calls() -> None:
+    calls = {"n": 0}
+
+    def drops_once(req: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ReadTimeout("slow", request=req)
+        if req.method == "POST":
+            return OK_COMMENT
+        return httpx.Response(204)
+
+    gh, _ = client(drops_once)
+    gh.update_comment(5, "x")  # PATCH: retried
+    assert calls["n"] == 2
+    calls["n"] = 0
+    with pytest.raises(GitHubError, match="slow"):
+        gh.create_comment(1, "hi")  # POST: not retried
+    assert calls["n"] == 1
 
 
 def test_branch_exists() -> None:
