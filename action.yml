@@ -1,0 +1,75 @@
+name: Issue Triage Agent
+description: Label, prioritize, deduplicate and clarify new issues with Claude, and open guarded fix PRs for simple bugs.
+author: Manan Batra
+branding:
+  icon: tag
+  color: purple
+
+inputs:
+  anthropic-api-key:
+    description: Anthropic API key. Not needed with `agent: heuristic`.
+    required: false
+  github-token:
+    description: Token used for labels, comments and pull requests.
+    required: false
+    default: ${{ github.token }}
+  dry-run:
+    description: '"true" (default) only writes a plan to the job summary; "false" applies it.'
+    required: false
+    default: "true"
+  agent:
+    description: '"claude" (default) or "heuristic" (keyword baseline, no API key).'
+    required: false
+    default: claude
+  model:
+    description: Claude model id. Defaults to the package default.
+    required: false
+    default: ""
+  effort:
+    description: Effort level (low, medium, high, xhigh, max).
+    required: false
+    default: high
+  event-path:
+    description: Event payload to read (default $GITHUB_EVENT_PATH).
+    required: false
+    default: ""
+  event-name:
+    description: Event name for event-path (default $GITHUB_EVENT_NAME).
+    required: false
+    default: ""
+  issue:
+    description: Triage this issue number instead of reading the event.
+    required: false
+    default: ""
+  max-turns:
+    description: Maximum agent turns per issue.
+    required: false
+    default: "12"
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+      with:
+        enable-cache: true
+        cache-dependency-glob: ${{ github.action_path }}/uv.lock
+    - name: Triage
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TRIAGE_DRY_RUN: ${{ inputs.dry-run }}
+        TRIAGE_EFFORT: ${{ inputs.effort }}
+        TRIAGE_MAX_TURNS: ${{ inputs.max-turns }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_AGENT: ${{ inputs.agent }}
+        INPUT_EVENT_PATH: ${{ inputs.event-path }}
+        INPUT_EVENT_NAME: ${{ inputs.event-name }}
+        INPUT_ISSUE: ${{ inputs.issue }}
+      run: |
+        args=(-v run --agent "$INPUT_AGENT")
+        if [ -n "$INPUT_MODEL" ]; then export TRIAGE_MODEL="$INPUT_MODEL"; fi
+        if [ -n "$INPUT_EVENT_PATH" ]; then args+=(--event "$INPUT_EVENT_PATH"); fi
+        if [ -n "$INPUT_EVENT_NAME" ]; then args+=(--event-name "$INPUT_EVENT_NAME"); fi
+        if [ -n "$INPUT_ISSUE" ]; then args+=(--issue "$INPUT_ISSUE"); fi
+        uv run --frozen --no-dev --project "$GITHUB_ACTION_PATH" triage-agent "${args[@]}"

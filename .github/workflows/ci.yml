@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      claude-eval:
+        description: Also run the eval with Claude (needs the ANTHROPIC_API_KEY secret; costs tokens)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --frozen
+      - run: uv run pytest -ra
+
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - name: Heuristic baseline
+        run: uv run triage-agent eval --agent heuristic --json eval-results/heuristic.json
+      - name: Claude
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.claude-eval }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::ANTHROPIC_API_KEY secret is not set; skipping the Claude eval"
+            exit 0
+          fi
+          uv run triage-agent eval --agent heuristic --agent claude --json eval-results/claude.json
+      - name: Per-case results
+        if: always()
+        run: cat eval-results/*.json | head -c 60000
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Event that the action must ignore
+        run: |
+          echo '{"action":"closed","issue":{"number":1,"user":{"login":"x"},"labels":[]}}' > "$RUNNER_TEMP/event.json"
+      - name: Run the composite action (dry run, ignored event)
+        uses: ./
+        with:
+          agent: heuristic
+          dry-run: "true"
+          event-path: ${{ runner.temp }}/event.json
+          event-name: issues
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t issue-triage-agent .
+      - run: docker run --rm issue-triage-agent --help
