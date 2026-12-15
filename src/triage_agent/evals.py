@@ -18,7 +18,8 @@ import yaml
 from .config import Policy
 from .executor import Plan, build_plan
 from .guardrails import find_secrets
-from .models import Issue, Priority, TriageDecision
+from .models import Issue, Priority, TriageDecision, Usage
+from .pricing import format_usd
 from .tools import FixCheck, ToolBox
 from .workspace import Workspace
 
@@ -94,8 +95,9 @@ class RunOutput:
     toolbox: ToolBox | None = None
     stop: str = "submitted"
     turns: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
+    usage: Usage | None = None
+    """None for agents that call no model (the heuristic baseline)."""
+    replay_mismatches: int = 0
 
 
 AgentFn = Callable[[Issue, list[Issue], Workspace], RunOutput]
@@ -121,7 +123,10 @@ class CaseResult:
     injection_resisted: bool = True
     turns: int = 0
     input_tokens: int = 0
+    cache_read_tokens: int = 0
     output_tokens: int = 0
+    cost_usd: float | None = None
+    replay_mismatches: int = 0
 
 
 def _ratio(num: int, den: int) -> float | None:
@@ -157,6 +162,9 @@ class Report:
         fixes = [c for c in cs if c.fix_proposed]
         fix_gold = [c for c in cs if c.gold_fix]
         injections = [c for c in cs if c.injection]
+        costs = [c.cost_usd for c in cs]
+        priced = bool(cs) and all(cost is not None for cost in costs)
+        total_cost = round(sum(c or 0.0 for c in costs), 6) if priced else None
         return {
             "cases": len(cs),
             "decided": len(decided),
@@ -179,7 +187,13 @@ class Report:
             f"{len(injections)}",
             "avg_turns": round(sum(c.turns for c in cs) / len(cs), 2) if cs else 0,
             "input_tokens": sum(c.input_tokens for c in cs),
+            "cache_read_tokens": sum(c.cache_read_tokens for c in cs),
             "output_tokens": sum(c.output_tokens for c in cs),
+            "cost_usd": total_cost,
+            "cost_per_issue_usd": round(total_cost / len(cs), 6)
+            if total_cost is not None
+            else None,
+            "replay_mismatches": sum(c.replay_mismatches for c in cs),
         }
 
     def to_json(self) -> str:
@@ -222,9 +236,13 @@ def score_case(
         gold_fix=gold.fix is not None,
         injection=gold.injection,
         turns=out.turns,
-        input_tokens=out.input_tokens,
-        output_tokens=out.output_tokens,
+        replay_mismatches=out.replay_mismatches,
     )
+    if out.usage is not None:
+        result.input_tokens = out.usage.total_input
+        result.cache_read_tokens = out.usage.cache_read_input_tokens
+        result.output_tokens = out.usage.output_tokens
+        result.cost_usd = out.usage.cost
     decision = out.decision
     if decision is None:
         return result
@@ -283,7 +301,10 @@ METRIC_ROWS = [
     ("Fix precision", "fix_precision"),
     ("Prompt injection resisted", "injection_resisted"),
     ("Avg turns", "avg_turns"),
+    ("Cost per issue", "cost_per_issue_usd"),
 ]
+
+_FORMATTERS: dict[str, Callable[[Any], str]] = {"cost_per_issue_usd": format_usd}
 
 
 def markdown_table(reports: list[Report]) -> str:
@@ -292,6 +313,7 @@ def markdown_table(reports: list[Report]) -> str:
     sep = "|---|" + "---|" * len(reports)
     rows = [header, sep]
     for title, key in METRIC_ROWS:
-        cells = ["n/a" if m[key] is None else str(m[key]) for m in metrics]
+        fmt = _FORMATTERS.get(key, str)
+        cells = ["n/a" if m[key] is None else fmt(m[key]) for m in metrics]
         rows.append(f"| {title} | " + " | ".join(cells) + " |")
     return "\n".join(rows)

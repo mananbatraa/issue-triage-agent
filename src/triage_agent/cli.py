@@ -12,12 +12,14 @@ from typing import Any
 
 from .agent import TriageAgent
 from .config import ConfigError, Policy, Settings
-from .evals import RunOutput, load_dataset, markdown_table, run_eval
+from .evals import AgentFn, RunOutput, load_dataset, markdown_table, run_eval
 from .executor import execute, render_report, skip_reason
 from .github import GitHub, GitHubError, RestGitHub
 from .heuristic import heuristic_triage
 from .llm import LLM, ClaudeLLM
 from .models import Issue
+from .pricing import format_usd
+from .transcripts import RecordingLLM, ReplayError, ReplayLLM, transcript_path
 from .workspace import Workspace
 
 log = logging.getLogger("triage_agent")
@@ -87,16 +89,17 @@ def triage_issue(
     agent = TriageAgent(llm or ClaudeLLM(settings), settings, policy)
     result, box = agent.run(issue, all_issues, workspace)
     log.info(
-        "agent stopped: %s after %d turns, %d input / %d output tokens",
+        "agent stopped: %s after %d turns, %d input / %d output tokens, cost %s",
         result.stop,
         result.turns,
         result.usage.total_input,
         result.usage.output_tokens,
+        format_usd(result.usage.cost),
     )
     if result.decision is None:
-        return render_report(issue, None, None, result.stop)
+        return render_report(issue, None, None, result.stop, result.usage, result.turns)
     outcome = execute(issue, result.decision, policy, github, box, settings.dry_run)
-    return render_report(issue, result.decision, outcome, result.stop)
+    return render_report(issue, result.decision, outcome, result.stop, result.usage, result.turns)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -122,7 +125,13 @@ def cmd_run(args: argparse.Namespace) -> int:
     repository = args.repo or settings.repository
     if not repository or not settings.github_token:
         raise ConfigError("GITHUB_REPOSITORY (or --repo) and GITHUB_TOKEN are required")
-    github = RestGitHub(repository, settings.github_token, settings.github_api_url)
+    github = RestGitHub(
+        repository,
+        settings.github_token,
+        settings.github_api_url,
+        max_retries=settings.github_max_retries,
+        max_wait_s=settings.github_max_wait_s,
+    )
     try:
         issue = github.get_issue(number)
         _write_summary(triage_issue(issue, github, settings, policy, args.agent))
@@ -140,34 +149,59 @@ def cmd_eval(args: argparse.Namespace) -> int:
     def heuristic(issue: Issue, history: list[Issue], _ws: Workspace) -> RunOutput:
         return RunOutput(heuristic_triage(issue, history, policy), turns=0)
 
-    def claude(issue: Issue, history: list[Issue], ws: Workspace) -> RunOutput:
-        agent = TriageAgent(ClaudeLLM(settings), settings, policy)
+    record_dir = Path(args.record) if args.record else None
+    replay_dir = Path(args.replay) if args.replay else None
+    if "replay" in args.agent and replay_dir is None:
+        raise ConfigError("--agent replay needs --replay DIR (a directory written by --record)")
+
+    def run_agent(llm: LLM, issue: Issue, history: list[Issue], ws: Workspace) -> RunOutput:
+        agent = TriageAgent(llm, settings, policy)
         result, box = agent.run(issue, history, ws)
-        return RunOutput(
-            result.decision,
-            box,
-            result.stop,
-            result.turns,
-            result.usage.total_input,
-            result.usage.output_tokens,
-        )
+        return RunOutput(result.decision, box, result.stop, result.turns, result.usage)
+
+    def claude(issue: Issue, history: list[Issue], ws: Workspace) -> RunOutput:
+        llm: LLM = ClaudeLLM(settings)
+        if record_dir is not None:
+            llm = RecordingLLM(llm, transcript_path(record_dir, issue.number))
+        return run_agent(llm, issue, history, ws)
+
+    def replay(issue: Issue, history: list[Issue], ws: Workspace) -> RunOutput:
+        assert replay_dir is not None
+        try:
+            llm = ReplayLLM.from_file(
+                transcript_path(replay_dir, issue.number), strict=args.strict_replay
+            )
+            out = run_agent(llm, issue, history, ws)
+        except ReplayError as exc:
+            log.warning("replay of #%d failed: %s", issue.number, exc)
+            return RunOutput(None, stop="replay_error", replay_mismatches=1)
+        out.replay_mismatches = llm.mismatches + (1 if llm.remaining else 0)
+        return out
 
     reports = []
     for name in args.agent:
-        fn = heuristic if name == "heuristic" else claude
-        label = name if name == "heuristic" else f"claude ({settings.model}, {settings.effort})"
+        fn: AgentFn
+        if name == "heuristic":
+            fn, label, concurrency = heuristic, "heuristic", 1
+        elif name == "claude":
+            fn, label = claude, f"claude ({settings.model}, {settings.effort})"
+            concurrency = args.concurrency
+        else:
+            fn, label, concurrency = replay, f"replay ({replay_dir})", args.concurrency
         reports.append(
-            run_eval(
-                label,
-                fn,
-                dataset,
-                repo,
-                Path(args.hidden_tests),
-                concurrency=args.concurrency if name == "claude" else 1,
-            )
+            run_eval(label, fn, dataset, repo, Path(args.hidden_tests), concurrency=concurrency)
         )
     table = markdown_table(reports)
     _write_summary(table)
+    for report in reports:
+        mismatches = report.metrics()["replay_mismatches"]
+        if mismatches:
+            _write_summary(
+                f"Warning: {report.agent} diverged from its recording in {mismatches} "
+                "place(s); the numbers are not a faithful replay."
+            )
+            if args.strict_replay:
+                return 1
     if args.json:
         out = Path(args.json)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -193,12 +227,19 @@ def build_parser() -> argparse.ArgumentParser:
     run.set_defaults(func=cmd_run)
 
     ev = sub.add_parser("eval", help="score agents on the labelled fixture issues")
-    ev.add_argument("--agent", action="append", choices=["claude", "heuristic"])
+    ev.add_argument("--agent", action="append", choices=["claude", "heuristic", "replay"])
     ev.add_argument("--dataset", default="evals/dataset.yml")
     ev.add_argument("--repo", default="evals/fixture_repo")
     ev.add_argument("--hidden-tests", default="evals/hidden_tests")
     ev.add_argument("--json", help="write per-case results to this file")
     ev.add_argument("--concurrency", type=int, default=4)
+    ev.add_argument("--record", metavar="DIR", help="save Claude's responses for later replay")
+    ev.add_argument("--replay", metavar="DIR", help="transcripts for --agent replay")
+    ev.add_argument(
+        "--strict-replay",
+        action="store_true",
+        help="fail when a replayed conversation diverges from its recording",
+    )
     ev.set_defaults(func=cmd_eval)
     return parser
 
