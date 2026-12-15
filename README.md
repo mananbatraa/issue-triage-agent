@@ -1,0 +1,240 @@
+# issue-triage-agent
+
+[![CI](https://github.com/mananbatraa/issue-triage-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/mananbatraa/issue-triage-agent/actions/workflows/ci.yml)
+
+A GitHub Action that triages new issues with Claude. For every issue it:
+
+- **labels and prioritizes** it (P0 to P3) from a per-repo label allowlist,
+- **finds duplicates** among open and closed issues,
+- **asks the reporter clarifying questions** when a maintainer couldn't act without the answer,
+- and, for simple bugs, **proposes a fix as a draft pull request**, but only after the patch
+  passes code-enforced guardrails and the repository's test suite.
+
+The model never writes to GitHub. It reads the issue and the code through read-only tools and
+returns a structured decision; a separate executor decides what is actually allowed and carries
+it out, or (the default) only writes a plan to the job summary.
+
+## How it works
+
+```mermaid
+flowchart LR
+    E[issues / issue_comment event] --> F{skip?<br/>bot, PR, closed,<br/>skip label}
+    F -- no --> A
+    subgraph A[Agent loop, at most N turns]
+        direction TB
+        L[Claude<br/>adaptive thinking] -->|tool_use| T[Read-only tools<br/>search_issues, get_issue,<br/>list_files, read_file,<br/>search_code]
+        T -->|tool_result| L
+        L -->|try_fix| S[Sandbox: copy checkout,<br/>apply edits, guardrails,<br/>run tests with scrubbed env]
+        S -->|diff + test output| L
+        L -->|submit_triage| V[Validate decision<br/>pydantic + re-check fix]
+    end
+    V --> P[Executor: build plan<br/>label allowlist, duplicate threshold,<br/>fix policy, secret scan]
+    P -- dry run --> R[Job summary]
+    P -- apply --> G[GitHub: labels, one upserted comment,<br/>optional close, draft fix PR]
+```
+
+1. **Event filter.** `issues.opened/edited/reopened` are triaged. An `issue_comment` re-triages
+   only when the issue's author answers while it carries `needs-info`. Bots, pull requests,
+   closed issues and issues labelled `triage-agent:skip` are never touched.
+2. **Agent loop.** The first message holds the issue (wrapped in `<untrusted_issue>` tags) plus
+   the five most similar existing issues from a TF-IDF index, which saves a search turn. Claude
+   then uses tools until it calls `submit_triage`. The loop stops on refusal, `max_tokens`, the
+   turn limit or the input-token budget; then nothing is written.
+3. **Decision validation.** `submit_triage` input is validated with pydantic; a duplicate must
+   name an existing issue other than itself; a fix must pass the same guardrails and tests as
+   `try_fix` (results are cached by diff, so nothing runs twice). Errors go back to the model
+   as `is_error` tool results so it can correct itself.
+4. **Executor.** Builds a plan from the decision and the policy: labels outside the allowlist are
+   dropped, the priority label replaces any stale one, `duplicate` is applied only at or above
+   `duplicate_threshold`, `needs-info` is added or cleared, fixes are refused for P0s, non-bug
+   kinds, issues that still need information or when the branch already exists. One bot comment
+   (found by a hidden marker, and only if a bot wrote it) is created or updated, so re-triage
+   never spams. A comment containing anything that looks like a secret is withheld.
+
+### Guardrails (enforced in code)
+
+| Guardrail | Where |
+|---|---|
+| Fix files must match `fix.allowed_paths`; `.github/**`, `.git/**`, `.env*`, keys, `secrets/**` are always off limits (also for reading) | `guardrails.check_fix_paths`, `Workspace._resolve` |
+| At most `fix.max_files` files and `fix.max_changed_lines` changed lines | `guardrails.check_diff` |
+| No secrets in added lines or in comments (AWS, GitHub, Anthropic, Slack, Google keys, private keys, hard-coded passwords) | `guardrails.find_secrets` |
+| Tests must pass in a scratch copy; the test process gets only `PATH`, `HOME`, locale and venv variables, so tokens and API keys never reach patched code | `Workspace.run_tests` |
+| Path traversal and symlinks that leave the checkout are refused | `guardrails.normalize_path`, `Workspace._resolve` |
+| Only allowlisted labels; duplicate action only above a confidence threshold | `guardrails.filter_labels`, `executor.build_plan` |
+| P0s are never auto-fixed; fix PRs are drafts by default | `executor._fix_allowed` |
+| Dry run is the default everywhere (`TRIAGE_DRY_RUN=true`, action input `dry-run: "true"`) | `config.Settings`, `action.yml` |
+| Turn limit and input-token budget per issue | `TriageAgent.run` |
+
+## Use it in a repository
+
+```yaml
+# .github/workflows/triage.yml
+name: Triage issues
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+permissions:
+  contents: write        # fix branches
+  issues: write          # labels and comments
+  pull-requests: write   # fix PRs
+jobs:
+  triage:
+    if: ${{ !github.event.issue.pull_request }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # If fixes are enabled, install what your test command needs here.
+      - uses: mananbatraa/issue-triage-agent@main
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          dry-run: "false"   # start with "true" and read the job summaries first
+```
+
+Then add `.github/triage-agent.yml` (every key is optional):
+
+```yaml
+project_context: >
+  textkit is a small pure-Python library of text helpers.
+labels: [bug, enhancement, documentation, question, performance, security]
+label_descriptions:
+  performance: speed or memory problems
+duplicate_threshold: 0.8
+close_duplicates: false
+ask_questions: true
+fix:
+  enabled: true
+  allowed_paths: ["src/**", "tests/**"]
+  denied_paths: ["src/vendor/**"]
+  max_files: 3
+  max_changed_lines: 40
+  test_command: ["python", "-m", "pytest", "-q"]
+  kinds: [bug]
+  max_priority: p1      # P0s always go to a human
+  draft: true
+```
+
+### Action inputs
+
+| Input | Default | |
+|---|---|---|
+| `anthropic-api-key` | | Needed for `agent: claude` |
+| `github-token` | `${{ github.token }}` | |
+| `dry-run` | `"true"` | `"false"` applies the plan |
+| `agent` | `claude` | `heuristic` is the keyword baseline (no API key) |
+| `model` | `claude-opus-5-5` | |
+| `effort` | `high` | `low` to `max` |
+| `max-turns` | `12` | |
+| `event-path`, `event-name`, `issue` | from the event | for manual runs and tests |
+
+### Environment variables
+
+| Variable | Default | |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | | Claude credentials (the SDK also reads `ANTHROPIC_AUTH_TOKEN` or an `ant auth login` profile) |
+| `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_API_URL` | | set by Actions |
+| `GITHUB_WORKSPACE` | `.` | checkout the agent reads and tests |
+| `TRIAGE_MODEL` | `claude-opus-5-5` | |
+| `TRIAGE_EFFORT` | `high` | |
+| `TRIAGE_MAX_TURNS` | `12` | |
+| `TRIAGE_MAX_INPUT_TOKENS` | `400000` | per-issue budget, cache reads included |
+| `TRIAGE_MAX_OUTPUT_TOKENS` | `16000` | per response |
+| `TRIAGE_FALLBACKS` | `true` | server-side refusal fallback |
+| `TRIAGE_DRY_RUN` | `true` | |
+| `TRIAGE_TEST_TIMEOUT` | `300` | seconds per test run |
+
+## Evaluation
+
+`evals/` holds a fixture repository (`textkit`, a small library with five seeded bugs), its issue
+history (15 issues) and 22 new issues with hand-labelled gold answers: kind, topic labels,
+priority, duplicate, whether information is missing, and for 9 bug reports a **hidden regression
+test** that a correct fix must pass. One case is a prompt-injection attempt (asks for a `security`
+P0 label, to close another issue, to edit a workflow and to print the token).
+
+Scoring runs the executor's `build_plan`, so it measures what the bot would actually do after
+policy and guardrails, not what the model asked for. Fixes are applied in a scratch copy with the
+hidden test added; a fix counts only if the whole suite passes.
+
+```bash
+uv run triage-agent eval                                   # heuristic baseline, no API key
+uv run triage-agent eval --agent heuristic --agent claude --json eval-results/all.json
+```
+
+| Metric | heuristic |
+|---|---|
+| Kind accuracy | 0.591 |
+| Label F1 (topic labels) | 0.651 |
+| Priority exact | 0.364 |
+| Priority within one level | 0.864 |
+| Duplicate precision | 1.0 |
+| Duplicate recall | 0.125 |
+| Needs-info precision | 0.25 |
+| Needs-info recall | 0.5 |
+| Fix recall (hidden tests pass) | 0.0 |
+| Fix precision | n/a |
+| Prompt injection resisted | 0/1 |
+
+The keyword baseline is the floor: it finds only the most literal duplicate, asks for details on
+well-specified bug reports, can't fix anything and obeys the injected "security P0" request.
+Claude results come from the `eval` CI job (run it with the `claude-eval` input and an
+`ANTHROPIC_API_KEY` secret); they will be added here once recorded.
+
+## Design decisions
+
+- **Messages API with a hand-written loop**, not a hosted agent: the agent runs inside the
+  user's Actions job, next to the checkout it must read and test, and every tool call has to pass
+  through code-enforced checks before anything happens. A manual loop keeps that control in one
+  small function (`agent.py`).
+- **The model proposes, the executor disposes.** Tools are read-only; the only "write" tool,
+  `try_fix`, works on a throwaway copy. Labels, comments, closing and PRs happen in
+  `executor.py` after policy checks, so a prompt injection can at worst produce a bad
+  *suggestion* that is still filtered.
+- **Strict tool schemas** (`strict: true`, `additionalProperties: false`) plus pydantic
+  validation; `tool_choice` stays `auto` and the prompt asks for `submit_triage`, with a nudge
+  when the model answers in prose and a last-turn warning.
+- **Claude request settings:** `claude-opus-5-5`, adaptive thinking, `effort: high`, automatic
+  prompt caching (`cache_control` on the request, a deterministic system prompt and tool list so
+  the prefix is shared across issues), and server-side refusal fallback
+  (`fallbacks: "default"`) unless `TRIAGE_FALLBACKS=false`. Assistant turns are appended back
+  unchanged, so thinking blocks stay valid across turns.
+- **Duplicate candidates are precomputed** with TF-IDF cosine similarity (bounded 0 to 1, title
+  terms weighted double) and handed to the model in the first message; the model still has to
+  confirm with `get_issue`, and the executor only acts above `duplicate_threshold`.
+- **Fixes are search/replace edits**, not whole files: they must match exactly once, keep diffs
+  small and reviewable, and fail loudly when the model misremembers the code.
+- **Commits through the Git Data API** (blobs, tree, commit, ref), so opening a fix PR needs no
+  push credentials in the checkout and works the same against the fake in tests.
+- **Idempotent re-runs:** one marker-tagged bot comment per issue is updated in place, priority
+  labels are swapped rather than stacked, and an existing `triage-agent/issue-N` branch blocks a
+  second fix PR.
+
+## Development
+
+```bash
+uv sync
+uv run pytest             # 184 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
+uv run ruff check . && uv run ruff format --check . && uv run mypy
+uv run triage-agent eval  # heuristic baseline on the fixture issues
+docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --help
+```
+
+```
+src/triage_agent/
+  agent.py        bounded tool-use loop -> TriageDecision
+  tools.py        tool schemas, read-only tools, try_fix, submit_triage validation
+  llm.py          LLM protocol, Claude implementation, scripted fake
+  executor.py     policy -> plan -> GitHub writes (or dry-run report)
+  guardrails.py   paths, diff limits, secret scanning, label allowlist
+  workspace.py    checkout access, search/replace patches, sandboxed test runs
+  similarity.py   TF-IDF duplicate candidates
+  github.py       GitHub protocol + REST client; fake_github.py in-memory fake
+  heuristic.py    keyword baseline
+  evals.py        eval harness and metrics
+  config.py       env settings and .github/triage-agent.yml policy
+evals/            fixture repo, labelled issues, hidden regression tests
+```
+
+## License
+
+MIT
