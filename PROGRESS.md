@@ -21,10 +21,44 @@ Done:
 Test status: 188 pytest passing locally; ruff, ruff format and mypy --strict clean.
 Heuristic baseline eval recorded in README. No Claude eval yet: the sandbox has no API key.
 
-Next:
+Next (from run 1):
 - Run the Claude eval in CI (needs the `ANTHROPIC_API_KEY` repo secret, workflow_dispatch with
   `claude-eval`), or add a recorded-transcript replay so Claude numbers can be reproduced.
 - Grow the dataset (more duplicates, more needs-info, a multi-file fix, an over-limit fix).
 - Per-issue cost report (tokens x price) in the job summary and eval table.
 - GitHub App mode (webhook server verifying signatures) in addition to the Action.
 - Rate limiting / backoff on GitHub 403/429 secondary limits.
+
+## Run 2 (Dec 15, 4:40 PM): cost, replayable evals, GitHub rate limits, bigger dataset
+
+Done:
+- `pricing.py`: per-model prices (input, output, cache read, 5-min cache write = 1.25x input);
+  `Usage` carries `cost_usd` priced per response at the model that served it (`response.model`,
+  so a refusal fallback is billed at its own rates); unknown models count as `unpriced_calls`
+  and the total becomes `unpriced` instead of a guess. Step summary footer shows turns, tokens
+  (cache share) and cost; eval table has a "Cost per issue" row, JSON has cost/cache totals.
+- `transcripts.py`: `RecordingLLM` (JSONL per issue, request digest with temp paths/timings
+  normalised) and `ReplayLLM` (serves in order, counts or, with strict, raises on divergence,
+  errors when exhausted). CLI: `eval --agent claude --record DIR`, `eval --agent replay
+  --replay DIR [--strict-replay]`; missing/diverged transcripts are reported per case.
+  CI `eval` job uploads transcripts from a `claude-eval` run and replays `evals/transcripts`
+  (strict) once committed. End-to-end test: record a scripted agent over all 26 cases, replay
+  through the CLI, metrics identical (incl. a fix verified by the hidden test).
+- `RestGitHub` retries: rate limits (429; 403 with retry-after, exhausted quota + reset, or
+  "secondary rate limit" -> 60 s doubling) for every method; 5xx and network errors only for
+  idempotent methods (a POST comment is never resent); waits over `TRIAGE_GITHUB_MAX_WAIT`
+  (default 90 s) fail fast. `TRIAGE_GITHUB_MAX_RETRIES` (default 4). Injectable sleep/clock.
+- Dataset: 4 more cases (26): thread-safety duplicate of #5, CHANGELOG docs, word_frequencies
+  feature, py.typed duplicate of #14. Heuristic baseline re-run, README table updated.
+- Drift tests: every `TRIAGE_*`/`GITHUB_*` var in config.py is in README and .env.example; CI
+  eval job records and replays.
+
+Test status: 218 pytest passing locally; ruff, ruff format and mypy --strict clean.
+
+Next:
+- Record a real Claude run (needs `ANTHROPIC_API_KEY` repo secret + workflow_dispatch
+  `claude-eval`), commit the transcripts artifact to `evals/transcripts`, put Claude numbers
+  and cost per issue in the README.
+- GitHub App webhook mode (signature verification) in addition to the Action.
+- Multi-file fix and an over-limit fix case (needs a new seeded bug + hidden test).
+- Final polish run (Dec 16 10:40 PM): README review, screenshots of the step summary.

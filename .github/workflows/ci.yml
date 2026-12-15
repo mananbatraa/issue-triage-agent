@@ -55,7 +55,23 @@ jobs:
             echo "::warning::ANTHROPIC_API_KEY secret is not set; skipping the Claude eval"
             exit 0
           fi
-          uv run triage-agent eval --agent heuristic --agent claude --json eval-results/claude.json
+          uv run triage-agent eval --agent heuristic --agent claude \
+            --record eval-results/transcripts --json eval-results/claude.json
+      - name: Upload Claude transcripts (commit them to evals/transcripts to make the run replayable)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.claude-eval }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: claude-transcripts
+          path: eval-results/transcripts
+          if-no-files-found: ignore
+      - name: Replay recorded Claude transcripts
+        run: |
+          if [ ! -d evals/transcripts ]; then
+            echo "No recorded transcripts in evals/transcripts yet; nothing to replay."
+            exit 0
+          fi
+          uv run triage-agent eval --agent replay --replay evals/transcripts --strict-replay \
+            --json eval-results/replay.json
       - name: Per-case results
         if: always()
         run: cat eval-results/*.json | head -c 60000

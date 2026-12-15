@@ -42,3 +42,23 @@ def test_dogfood_workflow_is_dry_run() -> None:
     workflow = load(ROOT / ".github" / "workflows" / "triage.yml")
     step = workflow["jobs"]["triage"]["steps"][-1]
     assert step["uses"] == "./" and step["with"]["dry-run"] == "true"
+
+
+def test_every_env_var_is_documented() -> None:
+    import re
+
+    source = (ROOT / "src" / "triage_agent" / "config.py").read_text()
+    names = set(re.findall(r'"((?:TRIAGE|GITHUB)_[A-Z_]+)"', source))
+    assert "TRIAGE_GITHUB_MAX_WAIT" in names
+    readme = (ROOT / "README.md").read_text()
+    example = (ROOT / ".env.example").read_text()
+    for name in sorted(names):
+        assert f"`{name}`" in readme or name in readme, f"{name} missing from README"
+        assert name in example, f"{name} missing from .env.example"
+
+
+def test_eval_job_replays_committed_transcripts() -> None:
+    steps = load(ROOT / ".github" / "workflows" / "ci.yml")["jobs"]["eval"]["steps"]
+    runs = "\n".join(str(step.get("run", "")) for step in steps)
+    assert "--record eval-results/transcripts" in runs
+    assert "--agent replay --replay evals/transcripts --strict-replay" in runs

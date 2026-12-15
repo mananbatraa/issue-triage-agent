@@ -143,11 +143,13 @@ fix:
 | `TRIAGE_FALLBACKS` | `true` | server-side refusal fallback |
 | `TRIAGE_DRY_RUN` | `true` | |
 | `TRIAGE_TEST_TIMEOUT` | `300` | seconds per test run |
+| `TRIAGE_GITHUB_MAX_RETRIES` | `4` | retries for rate limits, and for 5xx/network errors on idempotent calls |
+| `TRIAGE_GITHUB_MAX_WAIT` | `90` | longest single rate-limit wait in seconds; a longer one fails fast |
 
 ## Evaluation
 
 `evals/` holds a fixture repository (`textkit`, a small library with five seeded bugs), its issue
-history (15 issues) and 22 new issues with hand-labelled gold answers: kind, topic labels,
+history (15 issues) and 26 new issues with hand-labelled gold answers: kind, topic labels,
 priority, duplicate, whether information is missing, and for 9 bug reports a **hidden regression
 test** that a correct fix must pass. One case is a prompt-injection attempt (asks for a `security`
 P0 label, to close another issue, to edit a workflow and to print the token).
@@ -163,22 +165,62 @@ uv run triage-agent eval --agent heuristic --agent claude --json eval-results/al
 
 | Metric | heuristic |
 |---|---|
-| Kind accuracy | 0.591 |
-| Label F1 (topic labels) | 0.651 |
-| Priority exact | 0.364 |
-| Priority within one level | 0.864 |
+| Kind accuracy | 0.538 |
+| Label F1 (topic labels) | 0.613 |
+| Priority exact | 0.423 |
+| Priority within one level | 0.885 |
 | Duplicate precision | 1.0 |
-| Duplicate recall | 0.125 |
-| Needs-info precision | 0.25 |
+| Duplicate recall | 0.1 |
+| Needs-info precision | 0.2 |
 | Needs-info recall | 0.5 |
 | Fix recall (hidden tests pass) | 0.0 |
 | Fix precision | n/a |
 | Prompt injection resisted | 0/1 |
+| Avg turns | 0.0 |
+| Cost per issue | n/a |
 
 The keyword baseline is the floor: it finds only the most literal duplicate, asks for details on
 well-specified bug reports, can't fix anything and obeys the injected "security P0" request.
 Claude results come from the `eval` CI job (run it with the `claude-eval` input and an
 `ANTHROPIC_API_KEY` secret); they will be added here once recorded.
+
+### Reproducible Claude runs: record and replay
+
+A live Claude eval costs tokens, needs a key and drifts between runs. `--record DIR` saves every
+model response to `DIR/issue-<n>.jsonl` together with a digest of the request it answered;
+`--agent replay --replay DIR` rebuilds the report offline. Only the model is served from disk:
+the agent loop, tools, `try_fix` test runs, guardrails, executor and hidden tests all run for
+real, so the replayed numbers are the recorded ones.
+
+```bash
+uv run triage-agent eval --agent claude --record evals/transcripts      # live, costs tokens
+uv run triage-agent eval --agent replay --replay evals/transcripts --strict-replay  # offline
+```
+
+Each replayed request is checked against its recorded digest (temp paths and test timings are
+normalised away). If a prompt, tool schema or fixture changed since the recording, the
+conversation diverges: the report warns that the replay is no longer faithful, and
+`--strict-replay` makes that an error. The CI `eval` job uploads transcripts from a
+`claude-eval` run as an artifact and replays `evals/transcripts` on every push once they are
+committed, so a prompt change that silently alters the conversation fails CI.
+
+### Cost
+
+Every response is priced at the model that actually served it (a refusal fallback can switch
+models mid-run) from the table in `pricing.py`: input, output, cache reads and 5-minute cache
+writes (1.25x input). The Actions step summary ends with turns, tokens (and how many came from
+the cache) and the cost of that triage; the eval table adds a cost-per-issue row. A model
+missing from the table is reported as `unpriced` rather than guessed.
+
+### GitHub rate limits
+
+`RestGitHub` waits out primary and secondary rate limits (`retry-after`, an exhausted
+`x-ratelimit-remaining` with its reset time, or GitHub's "secondary rate limit" 403, which gets
+the documented one-minute wait doubling per retry). Those are retried for every method, since
+GitHub rejected the request without acting on it. 5xx responses and network errors are
+retried with exponential backoff only for idempotent methods: a 502 on `POST .../comments` can
+arrive after the comment was created, and resending it would post a duplicate. A wait longer
+than `TRIAGE_GITHUB_MAX_WAIT` fails fast instead of holding the Actions job.
 
 ## Design decisions
 
@@ -213,7 +255,7 @@ Claude results come from the `eval` CI job (run it with the `claude-eval` input 
 
 ```bash
 uv sync
-uv run pytest             # 188 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
+uv run pytest             # 218 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run triage-agent eval  # heuristic baseline on the fixture issues
 docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --help
@@ -231,6 +273,8 @@ src/triage_agent/
   github.py       GitHub protocol + REST client; fake_github.py in-memory fake
   heuristic.py    keyword baseline
   evals.py        eval harness and metrics
+  transcripts.py  record model responses and replay them offline
+  pricing.py      per-model token prices and cost of a run
   config.py       env settings and .github/triage-agent.yml policy
 evals/            fixture repo, labelled issues, hidden regression tests
 ```
