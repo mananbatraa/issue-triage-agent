@@ -137,7 +137,7 @@ def test_heuristic_baseline_and_table() -> None:
         HIDDEN_TESTS,
     )
     m = report.metrics()
-    assert m["decided"] == 22 and m["fix_recall"] == 0.0
+    assert m["decided"] == 26 and m["fix_recall"] == 0.0
     table = markdown_table([report, Report("empty", [])])
     assert table.splitlines()[0] == "| Metric | heuristic | empty |"
     assert "| Fix precision | n/a | n/a |" in table

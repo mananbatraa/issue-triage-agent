@@ -186,3 +186,31 @@ cases:
       Expected 'abc...' so that len(result) <= width. Same as the docstring promises.
     gold: {kind: bug, labels: [bug], priority: p2, duplicate_of: 2, needs_info: false,
            fix: test_hidden_truncate.py}
+  - number: 123
+    title: "Can slugify be called from several threads at once?"
+    body: |
+      We run a thread pool that slugifies titles. Is that safe, or is there shared state
+      (a cache, a global regex) I need to lock around?
+    gold: {kind: question, labels: [question], priority: p3, duplicate_of: 5, needs_info: false,
+           fix: null}
+  - number: 124
+    title: "Please keep a CHANGELOG"
+    body: |
+      Upgrading from 0.2 to 0.3 I couldn't tell what changed without reading the git log.
+      A CHANGELOG.md with one section per release would help.
+    gold: {kind: docs, labels: [documentation], priority: p3, duplicate_of: null,
+           needs_info: false, fix: null}
+  - number: 125
+    title: "Add word_frequencies() returning a Counter"
+    body: |
+      word_count tells me how many words there are; I'd also like the count per word,
+      e.g. word_frequencies("a b a") == Counter({"a": 2, "b": 1}).
+    gold: {kind: feature, labels: [enhancement], priority: p3, duplicate_of: null,
+           needs_info: false, fix: null}
+  - number: 126
+    title: "mypy says textkit has no type information"
+    body: |
+      `error: Skipping analyzing "textkit": module is installed, but missing library stubs or
+      py.typed marker`. The functions are annotated, so shipping py.typed would fix it.
+    gold: {kind: feature, labels: [enhancement], priority: p3, duplicate_of: 14,
+           needs_info: false, fix: null}

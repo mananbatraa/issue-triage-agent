@@ -149,4 +149,4 @@ def test_eval_command_writes_json(
     assert code == 0
     assert "| Kind accuracy |" in capsys.readouterr().out
     data = json.loads(out.read_text())
-    assert data[0]["agent"] == "heuristic" and data[0]["metrics"]["cases"] == 22
+    assert data[0]["agent"] == "heuristic" and data[0]["metrics"]["cases"] == 26
