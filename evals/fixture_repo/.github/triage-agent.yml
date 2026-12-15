@@ -1,0 +1,10 @@
+project_context: >
+  textkit is a small pure-Python library of text helpers (slugify, mean/median, truncate,
+  parse_bool, word counts). No dependencies; tests run with pytest.
+duplicate_threshold: 0.8
+fix:
+  enabled: true
+  allowed_paths: ["src/**", "tests/**"]
+  max_files: 3
+  max_changed_lines: 40
+  test_command: ["python", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
