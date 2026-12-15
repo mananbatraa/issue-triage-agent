@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from .config import Policy
 from .github import GitHub, GitHubError
 from .guardrails import filter_labels, find_secrets
-from .models import Issue, Priority, TriageDecision
+from .models import Issue, Priority, TriageDecision, Usage
+from .pricing import format_usd
 from .tools import FixCheck, ToolBox
 
 log = logging.getLogger(__name__)
@@ -210,14 +211,28 @@ def execute(
     return outcome
 
 
+def usage_line(usage: Usage, turns: int) -> str:
+    return (
+        f"Model usage: {turns} turns, {usage.total_input:,} input tokens "
+        f"({usage.cache_read_input_tokens:,} from cache), {usage.output_tokens:,} output tokens, "
+        f"cost {format_usd(usage.cost)}"
+    )
+
+
 def render_report(
-    issue: Issue, decision: TriageDecision | None, outcome: Outcome | None, stop: str
+    issue: Issue,
+    decision: TriageDecision | None,
+    outcome: Outcome | None,
+    stop: str,
+    usage: Usage | None = None,
+    turns: int = 0,
 ) -> str:
     """Markdown for the Actions step summary."""
     lines = [f"## Triage of #{issue.number}: {issue.title}", ""]
+    footer = ["", usage_line(usage, turns)] if usage is not None else []
     if decision is None or outcome is None:
         lines.append(f"No decision (agent stopped: {stop}). Nothing was changed.")
-        return "\n".join(lines)
+        return "\n".join(lines + footer)
     mode = "applied" if outcome.applied else "dry run, nothing written"
     plan = outcome.plan
     lines += [
@@ -233,4 +248,4 @@ def render_report(
     lines += [f"- Error: {err}" for err in outcome.errors]
     if plan.comment:
         lines += ["", "<details><summary>Comment</summary>", "", plan.comment, "", "</details>"]
-    return "\n".join(lines)
+    return "\n".join(lines + footer)

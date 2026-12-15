@@ -108,12 +108,23 @@ class Usage(BaseModel):
     output_tokens: int = 0
     cache_read_input_tokens: int = 0
     cache_creation_input_tokens: int = 0
+    cost_usd: float = 0.0
+    """Priced per response at the model that served it (a fallback can change the model)."""
+    unpriced_calls: int = 0
+    """Responses from a model with no known price; their tokens are not in ``cost_usd``."""
 
     def add(self, other: Usage) -> None:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.cache_read_input_tokens += other.cache_read_input_tokens
         self.cache_creation_input_tokens += other.cache_creation_input_tokens
+        self.cost_usd += other.cost_usd
+        self.unpriced_calls += other.unpriced_calls
+
+    @property
+    def cost(self) -> float | None:
+        """Total cost, or None when any response could not be priced."""
+        return None if self.unpriced_calls else round(self.cost_usd, 6)
 
     @property
     def total_input(self) -> int:

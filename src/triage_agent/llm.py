@@ -11,6 +11,7 @@ from anthropic.types.beta import BetaMessageParam, BetaOutputConfigParam, BetaTo
 
 from .config import Settings
 from .models import Usage
+from .pricing import cost_usd
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
@@ -31,6 +32,16 @@ class LLMResponse:
     text: str = ""
     usage: Usage = field(default_factory=Usage)
     refusal_category: str | None = None
+    model: str = ""
+    """The model that produced this response (after any server-side fallback)."""
+
+
+def priced(usage: Usage, model: str) -> Usage:
+    """``usage`` with its cost filled in from the price table."""
+    cost = cost_usd(model, usage)
+    return usage.model_copy(
+        update={"cost_usd": cost or 0.0, "unpriced_calls": 0 if cost is not None else 1}
+    )
 
 
 class LLM(Protocol):
@@ -96,6 +107,7 @@ class ClaudeLLM:
         )
         calls, text = parse_content(response.content)
         usage = response.usage
+        served_by = str(getattr(response, "model", None) or self.settings.model)
         refusal = None
         details = getattr(response, "stop_details", None)
         if response.stop_reason == "refusal" and details is not None:
@@ -105,13 +117,17 @@ class ClaudeLLM:
             content=list(response.content),
             tool_calls=calls,
             text=text,
-            usage=Usage(
-                input_tokens=usage.input_tokens or 0,
-                output_tokens=usage.output_tokens or 0,
-                cache_read_input_tokens=usage.cache_read_input_tokens or 0,
-                cache_creation_input_tokens=usage.cache_creation_input_tokens or 0,
+            usage=priced(
+                Usage(
+                    input_tokens=usage.input_tokens or 0,
+                    output_tokens=usage.output_tokens or 0,
+                    cache_read_input_tokens=usage.cache_read_input_tokens or 0,
+                    cache_creation_input_tokens=usage.cache_creation_input_tokens or 0,
+                ),
+                served_by,
             ),
             refusal_category=refusal,
+            model=served_by,
         )
 
 
