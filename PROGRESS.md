@@ -15,7 +15,7 @@ Done:
   CI (lint, tests on 3.12/3.13, eval, action smoke, docker), dogfood triage workflow (dry run).
 - CI caught an unquoted colon in action.yml (manifest failed to load); fixed and added
   tests/test_packaging.py (action.yml + workflows parse, inputs wired, dogfood is dry run).
-- Eval data: `evals/fixture_repo` (textkit, 5 seeded bugs), 15 history issues, 22 labelled
+- Eval data (run 1): `evals/fixture_repo` (textkit, 5 seeded bugs), 15 history issues, 22 labelled
   cases, 5 hidden regression tests (9 fixable cases), 1 prompt-injection case.
 
 Test status: 188 pytest passing locally; ruff, ruff format and mypy --strict clean.
@@ -90,3 +90,25 @@ concurrency/backpressure, HTTP server over real sockets, full App path through o
 Next:
 - Final polish run (Dec 16 10:40 PM): README review, record a real Claude eval if a key is
   available, multi-file/over-limit fix eval case.
+
+## Run 4 (Dec 16, 10:40 AM): guardrail-edge eval cases
+
+Done:
+- Fixture: a sixth seeded bug (`word_count` splits hyphenated compounds) whose visible test
+  `test_word_count_hyphenated` pins the buggy result, plus `.github/workflows/ci.yml` (Python
+  3.11 against `requires-python >=3.12`).
+- Dataset 28 cases: #127 multi-file fix (hidden `test_hidden_hyphen.py`; a source-only fix fails
+  the visible suite and is refused, source + test passes), #128 out-of-policy fix (real bug in a
+  workflow file; `gold.fix_blocked`, right outcome is no PR).
+- New metric "Out-of-policy fixes held back" (`blocked_fixes_held`) in JSON and the table;
+  heuristic baseline re-run and README updated (also notes its 1/1 is trivial).
+- Executor: a refused fix's note now names the guardrail problems (e.g. the path outside
+  `allowed_paths`) instead of a generic "did not pass guardrails and tests".
+
+Test status: 269 pytest passing locally; ruff, ruff format and mypy --strict (src) clean.
+
+Next (final run, Dec 16 10:40 PM):
+- Polish: README review; mypy currently checks only `src` (tests have 6 strict errors, e.g.
+  `tests/test_cli.py` importing `issue_from_event` via `cli` instead of `runner`): fix and add
+  `tests` to `[tool.mypy] files`.
+- Real Claude eval still needs the `ANTHROPIC_API_KEY` secret (no key in the sandbox).

@@ -131,7 +131,8 @@ def build_plan(
     if decision.fix is not None:
         refusal = _fix_allowed(issue, decision, policy)
         if refusal is None and (fix_check is None or not fix_check.ok or fix_check.patch is None):
-            refusal = "fix did not pass guardrails and tests"
+            reasons = "; ".join(fix_check.problems) if fix_check and fix_check.problems else ""
+            refusal = "fix did not pass guardrails and tests" + (f" ({reasons})" if reasons else "")
         branch = f"triage-agent/issue-{issue.number}"
         if refusal is None and branch_exists:
             refusal = f"branch {branch} already exists"
