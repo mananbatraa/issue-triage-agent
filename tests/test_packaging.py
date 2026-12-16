@@ -27,7 +27,7 @@ def test_action_manifest() -> None:
 
 
 def test_action_flags_exist_in_cli() -> None:
-    help_text = build_parser()._subparsers._group_actions[0].choices["run"].format_help()  # type: ignore[union-attr]
+    help_text = build_parser()._subparsers._group_actions[0].choices["run"].format_help()  # type: ignore[union-attr,index]
     for flag in ("--agent", "--event", "--event-name", "--issue"):
         assert flag in help_text
 
@@ -62,3 +62,8 @@ def test_eval_job_replays_committed_transcripts() -> None:
     runs = "\n".join(str(step.get("run", "")) for step in steps)
     assert "--record eval-results/transcripts" in runs
     assert "--agent replay --replay evals/transcripts --strict-replay" in runs
+
+
+def test_package_ships_py_typed_marker() -> None:
+    # Without it, mypy treats triage_agent as untyped for anyone importing it (tests included).
+    assert (ROOT / "src" / "triage_agent" / "py.typed").is_file()
