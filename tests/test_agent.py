@@ -149,3 +149,32 @@ def test_token_budget(policy: Policy, workspace: Workspace) -> None:
     heavy.usage = Usage(input_tokens=900, cache_read_input_tokens=200)
     result, _ = run([heavy], settings, policy, workspace)
     assert result.stop == "budget" and result.usage.total_input == 1100
+
+
+def test_dollar_budget_stops_once_spend_reaches_the_cap(
+    policy: Policy, workspace: Workspace
+) -> None:
+    settings = Settings(workspace=workspace.root, max_cost_usd=0.10)
+    calls = [tool_use("list_files", {"prefix": ""}, call_id=f"t{i}") for i in range(3)]
+    for call in calls:
+        call.usage = Usage(input_tokens=10, cost_usd=0.06)
+    result, llm = run([*calls, submit()], settings, policy, workspace)
+    assert result.stop == "budget" and result.turns == 2
+    assert len(llm.requests) == 2 and result.usage.cost_usd == pytest.approx(0.12)
+
+
+def test_dollar_budget_ignores_unpriced_responses(policy: Policy, workspace: Workspace) -> None:
+    settings = Settings(workspace=workspace.root, max_cost_usd=0.01)
+    unpriced = tool_use("list_files", {"prefix": ""})
+    unpriced.usage = Usage(input_tokens=500, unpriced_calls=1)
+    result, _ = run([unpriced, submit()], settings, policy, workspace)
+    assert result.stop == "submitted" and result.usage.cost is None
+
+
+def test_no_dollar_cap_by_default(policy: Policy, workspace: Workspace) -> None:
+    settings = Settings(workspace=workspace.root)
+    assert settings.max_cost_usd is None
+    pricey = tool_use("list_files", {"prefix": ""})
+    pricey.usage = Usage(input_tokens=10, cost_usd=50.0)
+    result, _ = run([pricey, submit()], settings, policy, workspace)
+    assert result.stop == "submitted"

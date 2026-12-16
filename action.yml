@@ -45,6 +45,10 @@ inputs:
     description: Maximum agent turns per issue.
     required: false
     default: "12"
+  max-cost-usd:
+    description: Per-issue spend cap in US dollars (empty means no dollar cap, only the token budget).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -61,6 +65,7 @@ runs:
         TRIAGE_DRY_RUN: ${{ inputs.dry-run }}
         TRIAGE_EFFORT: ${{ inputs.effort }}
         TRIAGE_MAX_TURNS: ${{ inputs.max-turns }}
+        TRIAGE_MAX_COST_USD: ${{ inputs.max-cost-usd }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_AGENT: ${{ inputs.agent }}
         INPUT_EVENT_PATH: ${{ inputs.event-path }}
