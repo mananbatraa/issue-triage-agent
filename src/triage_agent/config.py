@@ -56,6 +56,14 @@ class Settings(BaseModel):
     test_timeout_s: int = 300
     github_max_retries: int = 4
     github_max_wait_s: int = 90
+    app_id: str | None = None
+    app_private_key: str | None = Field(default=None, repr=False)
+    webhook_secret: str | None = Field(default=None, repr=False)
+    serve_host: str = "0.0.0.0"  # noqa: S104 - the App server listens inside a container
+    serve_port: int = 8080
+    workers: int = 2
+    queue_size: int = 100
+    max_repo_mb: int = 200
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -86,7 +94,50 @@ class Settings(BaseModel):
             github_max_wait_s=_int(
                 e.get("TRIAGE_GITHUB_MAX_WAIT", "90"), "TRIAGE_GITHUB_MAX_WAIT", 0
             ),
+            app_id=e.get("TRIAGE_APP_ID") or None,
+            app_private_key=_private_key(e),
+            webhook_secret=e.get("TRIAGE_WEBHOOK_SECRET") or None,
+            serve_host=e.get("TRIAGE_SERVE_HOST", "0.0.0.0"),  # noqa: S104
+            serve_port=_int(e.get("TRIAGE_SERVE_PORT", "8080"), "TRIAGE_SERVE_PORT", 0),
+            workers=_int(e.get("TRIAGE_WORKERS", "2"), "TRIAGE_WORKERS", 1),
+            queue_size=_int(e.get("TRIAGE_QUEUE_SIZE", "100"), "TRIAGE_QUEUE_SIZE", 1),
+            max_repo_mb=_int(e.get("TRIAGE_MAX_REPO_MB", "200"), "TRIAGE_MAX_REPO_MB", 1),
         )
+
+    def require_app(self) -> tuple[str, str, str]:
+        """(app id, private key, webhook secret), or a ConfigError naming what is missing."""
+        missing = [
+            name
+            for name, value in (
+                ("TRIAGE_APP_ID", self.app_id),
+                ("TRIAGE_APP_PRIVATE_KEY (or TRIAGE_APP_PRIVATE_KEY_FILE)", self.app_private_key),
+                ("TRIAGE_WEBHOOK_SECRET", self.webhook_secret),
+            )
+            if not value
+        ]
+        if missing:
+            raise ConfigError("the App server needs " + ", ".join(missing))
+        assert self.app_id and self.app_private_key and self.webhook_secret
+        return self.app_id, self.app_private_key, self.webhook_secret
+
+
+def _private_key(env: Mapping[str, str]) -> str | None:
+    """The App's PEM key, inline (``\\n`` escapes allowed) or from a file."""
+    inline = env.get("TRIAGE_APP_PRIVATE_KEY")
+    path = env.get("TRIAGE_APP_PRIVATE_KEY_FILE")
+    if inline and path:
+        raise ConfigError("set TRIAGE_APP_PRIVATE_KEY or TRIAGE_APP_PRIVATE_KEY_FILE, not both")
+    if path:
+        try:
+            inline = Path(path).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"TRIAGE_APP_PRIVATE_KEY_FILE: {exc}") from exc
+    if not inline:
+        return None
+    key = inline.replace("\\n", "\n").strip() + "\n"
+    if "PRIVATE KEY-----" not in key:
+        raise ConfigError("the App private key is not a PEM private key")
+    return key
 
 
 class FixPolicy(BaseModel):

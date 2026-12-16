@@ -10,6 +10,7 @@ dependencies = [
     "anthropic>=2.21",
     "httpx2>=2.18",
     "pydantic>=2.11",
+    "pyjwt[crypto]>=2.10",
     "pyyaml>=6.0",
 ]
 
