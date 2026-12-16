@@ -12,5 +12,6 @@ RUN useradd --create-home --uid 10001 triage
 COPY --from=build /app /app
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
 USER triage
+EXPOSE 8080
 WORKDIR /github/workspace
 ENTRYPOINT ["triage-agent"]

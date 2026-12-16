@@ -62,3 +62,31 @@ Next:
 - GitHub App webhook mode (signature verification) in addition to the Action.
 - Multi-file fix and an over-limit fix case (needs a new seeded bug + hidden test).
 - Final polish run (Dec 16 10:40 PM): README review, screenshots of the step summary.
+
+## Run 3 (Dec 15, 10:40 PM): GitHub App webhook mode
+
+Done:
+- `runner.py`: `issue_from_event` + `triage_issue` moved out of the CLI so the Action and the
+  App share one path. `issue_from_event(policy=None)` skips the policy-dependent check.
+- `github_app.py`: RS256 app JWT (backdated 60 s, 9 min life), `InstallationTokens` (per
+  installation cache, refresh 5 min before expiry, one mint under concurrency, invalidate on
+  401), `download_repository` (tarball via API + codeload redirect, size cap, tarfile `data`
+  filter with the GitHub top directory stripped; any refused member fails the download).
+- `server.py`: `triage-agent serve`. HMAC-SHA256 signature check, routing (ping, bot senders
+  ignored to prevent loops, PR events), `Dispatcher` (bounded queue, worker threads, delivery
+  dedupe, coalescing of queued jobs per issue, same-issue jobs never concurrent, 503 when full,
+  graceful drain on SIGTERM), `AppTriage` (token -> tarball workspace -> repo policy -> re-check
+  event -> `triage_issue`), stdlib `ThreadingHTTPServer` with `/webhook` and `/healthz`.
+- Settings: `TRIAGE_APP_ID`, `TRIAGE_APP_PRIVATE_KEY[_FILE]`, `TRIAGE_WEBHOOK_SECRET`,
+  `TRIAGE_SERVE_HOST/PORT`, `TRIAGE_WORKERS`, `TRIAGE_QUEUE_SIZE`, `TRIAGE_MAX_REPO_MB`
+  (secrets kept out of repr). README section with sequence diagram, App permissions, docker run,
+  limits (fix tests run in the server image). CI docker job runs the image as an App server
+  (signed ping -> pong, bad signature -> 401, SIGTERM exit 0). New dependency: `pyjwt[crypto]`.
+
+Test status: 267 pytest passing locally (49 new: tokens, tarball escapes, routing, dispatcher
+concurrency/backpressure, HTTP server over real sockets, full App path through one HTTP mock,
+`serve` subprocess with SIGTERM); ruff, ruff format and mypy --strict clean.
+
+Next:
+- Final polish run (Dec 16 10:40 PM): README review, record a real Claude eval if a key is
+  available, multi-file/over-limit fix eval case.

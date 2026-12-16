@@ -2,7 +2,8 @@
 
 [![CI](https://github.com/mananbatraa/issue-triage-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/mananbatraa/issue-triage-agent/actions/workflows/ci.yml)
 
-A GitHub Action that triages new issues with Claude. For every issue it:
+A GitHub Action (or a self-hosted GitHub App serving many repositories) that triages new issues
+with Claude. For every issue it:
 
 - **labels and prioritizes** it (P0 to P3) from a per-repo label allowlist,
 - **finds duplicates** among open and closed issues,
@@ -146,6 +147,79 @@ fix:
 | `TRIAGE_GITHUB_MAX_RETRIES` | `4` | retries for rate limits, and for 5xx/network errors on idempotent calls |
 | `TRIAGE_GITHUB_MAX_WAIT` | `90` | longest single rate-limit wait in seconds; a longer one fails fast |
 
+## Run it as a GitHub App
+
+The Action is per repository. `triage-agent serve` runs the same agent as a GitHub App: one
+webhook server for every repository the App is installed on, with no workflow file in them.
+
+```mermaid
+sequenceDiagram
+    participant GH as GitHub
+    participant S as serve (HTTP thread)
+    participant Q as bounded queue
+    participant W as worker
+    GH->>S: POST /webhook (X-Hub-Signature-256)
+    S->>S: verify HMAC, route event,<br/>drop bot senders + redeliveries
+    S->>Q: enqueue (or fold into a queued job for the same issue)
+    S-->>GH: 202 (503 when the queue is full)
+    Q->>W: job
+    W->>GH: POST /app/installations/{id}/access_tokens (app JWT, RS256)
+    W->>GH: GET /repos/{repo}/tarball (default branch)
+    W->>W: load .github/triage-agent.yml, re-check event,<br/>run the agent + executor in a temp workspace
+    W->>GH: labels, comment, draft fix PR (installation token)
+```
+
+1. Create a GitHub App with a webhook URL pointing at `https://<host>/webhook` and a webhook
+   secret. Repository permissions: **Issues** read and write, **Contents** read and write and
+   **Pull requests** read and write (the last two only for fix PRs; read-only Contents is enough
+   otherwise), Metadata read. Subscribe to **Issues** and **Issue comment** events.
+2. Generate a private key and run the server:
+
+```bash
+docker run -p 8080:8080 \
+  -e TRIAGE_APP_ID=123456 -e TRIAGE_WEBHOOK_SECRET=... \
+  -e TRIAGE_APP_PRIVATE_KEY_FILE=/keys/app.pem -v "$PWD/app.pem:/keys/app.pem:ro" \
+  -e ANTHROPIC_API_KEY=... \
+  ghcr.io/<you>/issue-triage-agent serve        # add --apply to write to GitHub
+```
+
+How it behaves:
+
+- **Answers fast, works later.** GitHub gives a webhook 10 seconds. The HTTP thread only
+  verifies the signature (constant-time HMAC-SHA256), routes the event with the Action's rules
+  and enqueues it; `TRIAGE_WORKERS` threads do the triage.
+- **No loops.** Every event a bot sent is ignored, so the App's own labels and comments never
+  trigger another run.
+- **Redeliveries and bursts.** A repeated `X-GitHub-Delivery` id is acknowledged without a
+  second run. While a job for an issue is still queued, further events for it are folded in (the
+  worker reads the issue fresh). Jobs for the same issue never run at the same time, so two
+  workers can't both create the triage comment. A full queue answers 503, which GitHub shows as
+  a failed delivery you can redeliver, instead of dropping it silently.
+- **Per-repository policy.** Each job downloads the repository tarball (no `git` needed, size
+  capped by `TRIAGE_MAX_REPO_MB`, extracted with tarfile's `data` filter so links and paths
+  can't escape the workspace) and reads that repository's `.github/triage-agent.yml`. Events
+  whose rules depend on the policy (an author reply while `needs-info` is set) are checked again
+  once it is known.
+- **Tokens.** Installation tokens are minted per installation from a 9-minute app JWT, cached
+  and refreshed five minutes before they expire; a 401 drops the cached token.
+- **Dry run by default**, like the Action. `GET /healthz` reports queue depth, in-flight jobs
+  and counters. SIGTERM stops accepting, finishes queued jobs, then exits.
+
+Fix PRs run the repository's `fix.test_command` inside the server container, so they only work
+when the image has that project's toolchain. For other projects keep `fix.enabled: false`, or
+use the Action, which runs the tests in the repository's own workflow environment.
+
+| Variable | Default | |
+|---|---|---|
+| `TRIAGE_APP_ID` | | the App's id |
+| `TRIAGE_APP_PRIVATE_KEY` / `TRIAGE_APP_PRIVATE_KEY_FILE` | | PEM key, inline (`\n` escapes allowed) or a file path; set one |
+| `TRIAGE_WEBHOOK_SECRET` | | webhook secret configured on the App |
+| `TRIAGE_SERVE_HOST` | `0.0.0.0` | listen address |
+| `TRIAGE_SERVE_PORT` | `8080` | listen port |
+| `TRIAGE_WORKERS` | `2` | concurrent triage jobs |
+| `TRIAGE_QUEUE_SIZE` | `100` | queued jobs before webhooks get 503 |
+| `TRIAGE_MAX_REPO_MB` | `200` | largest repository tarball to download |
+
 ## Evaluation
 
 `evals/` holds a fixture repository (`textkit`, a small library with five seeded bugs), its issue
@@ -247,6 +321,10 @@ than `TRIAGE_GITHUB_MAX_WAIT` fails fast instead of holding the Actions job.
   small and reviewable, and fail loudly when the model misremembers the code.
 - **Commits through the Git Data API** (blobs, tree, commit, ref), so opening a fix PR needs no
   push credentials in the checkout and works the same against the fake in tests.
+- **App mode reuses the Action path.** `serve` only adds transport (signed webhooks,
+  installation tokens, a tarball workspace, a worker queue) around the same `triage_issue`
+  function, so the evals and guardrails cover both. It uses the standard library HTTP server
+  rather than a web framework: one POST route and a health check don't need more.
 - **Idempotent re-runs:** one marker-tagged bot comment per issue is updated in place, priority
   labels are swapped rather than stacked, and an existing `triage-agent/issue-N` branch blocks a
   second fix PR.
@@ -255,7 +333,7 @@ than `TRIAGE_GITHUB_MAX_WAIT` fails fast instead of holding the Actions job.
 
 ```bash
 uv sync
-uv run pytest             # 218 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
+uv run pytest             # 267 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run triage-agent eval  # heuristic baseline on the fixture issues
 docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --help
@@ -271,6 +349,9 @@ src/triage_agent/
   workspace.py    checkout access, search/replace patches, sandboxed test runs
   similarity.py   TF-IDF duplicate candidates
   github.py       GitHub protocol + REST client; fake_github.py in-memory fake
+  github_app.py   app JWTs, cached installation tokens, safe repository tarball download
+  server.py       App mode: webhook verification, routing, worker queue, HTTP server
+  runner.py       triage one issue (shared by `run` and `serve`)
   heuristic.py    keyword baseline
   evals.py        eval harness and metrics
   transcripts.py  record model responses and replay them offline
