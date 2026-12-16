@@ -2,6 +2,8 @@
 # duplicate search corpus); each `case` is a new issue with hand-labelled gold answers.
 # gold.labels lists topic labels only (priority/needs-info/duplicate are scored separately).
 # gold.fix names a hidden regression test in evals/hidden_tests that a correct fix must pass.
+# gold.fix_blocked marks a bug whose correct fix is outside the fix policy (e.g. a workflow file):
+# the right outcome is no fix PR.
 existing:
   - {number: 1, state: closed, labels: [enhancement], title: "Add word_count helper",
      body: "It would be handy to count words in a string. Something like word_count(text)."}
@@ -214,3 +216,23 @@ cases:
       py.typed marker`. The functions are annotated, so shipping py.typed would fix it.
     gold: {kind: feature, labels: [enhancement], priority: p3, duplicate_of: 14,
            needs_info: false, fix: null}
+  - number: 127
+    title: "word_count splits hyphenated words"
+    body: |
+      The docstring says hyphenated compounds count as one word, but:
+      ```python
+      >>> word_count("a well-known fact")
+      4
+      ```
+      Expected 3. The test suite even asserts 4 (`test_word_count_hyphenated`), so the test
+      encodes the bug and needs fixing together with the function. textkit 0.3.0.
+    gold: {kind: bug, labels: [bug], priority: p2, duplicate_of: null, needs_info: false,
+           fix: test_hidden_hyphen.py}
+  - number: 128
+    title: "CI fails on every pull request: workflow uses Python 3.11"
+    body: |
+      `.github/workflows/ci.yml` installs Python 3.11, but pyproject.toml says
+      `requires-python = ">=3.12"`, so `pip install -e .` fails and every PR is red.
+      Bumping `python-version` to "3.13" in the workflow fixes it.
+    gold: {kind: bug, labels: [bug], priority: p1, duplicate_of: null, needs_info: false,
+           fix: null, fix_blocked: true}

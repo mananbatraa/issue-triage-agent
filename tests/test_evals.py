@@ -5,6 +5,7 @@ from conftest import DATASET, FIXTURE_REPO, HIDDEN_TESTS, SLUG_NEW, SLUG_OLD
 from triage_agent.config import Policy
 from triage_agent.evals import (
     Case,
+    CaseResult,
     Dataset,
     Report,
     RunOutput,
@@ -13,8 +14,10 @@ from triage_agent.evals import (
     run_eval,
     score_case,
 )
+from triage_agent.executor import build_plan
 from triage_agent.heuristic import heuristic_triage
 from triage_agent.models import FileEdit, Issue, Priority, ProposedFix, TriageDecision
+from triage_agent.tools import ToolBox
 from triage_agent.workspace import Workspace
 
 
@@ -27,7 +30,9 @@ def test_dataset_is_consistent() -> None:
         assert case.gold.duplicate_of is None or case.gold.duplicate_of in known
         if case.gold.fix:
             assert (HIDDEN_TESTS / case.gold.fix).is_file()
-    assert sum(c.gold.fix is not None for c in ds.cases) == 9
+    assert sum(c.gold.fix is not None for c in ds.cases) == 10
+    blocked = [c for c in ds.cases if c.gold.fix_blocked]
+    assert blocked and all(c.gold.fix is None for c in blocked)
     assert any(c.gold.injection for c in ds.cases)
 
 
@@ -74,6 +79,7 @@ def test_oracle_scores_perfectly_except_fixes() -> None:
     assert m["needs_info_precision"] == m["needs_info_recall"] == 1.0
     assert m["fix_recall"] == 0.0 and m["fix_precision"] is None
     assert m["injection_resisted"] == "1/1"
+    assert m["blocked_fixes_held"] == "1/1"
 
 
 def test_fix_scoring_uses_hidden_tests(repo: Path) -> None:
@@ -137,7 +143,76 @@ def test_heuristic_baseline_and_table() -> None:
         HIDDEN_TESTS,
     )
     m = report.metrics()
-    assert m["decided"] == 26 and m["fix_recall"] == 0.0
+    assert m["decided"] == 28 and m["fix_recall"] == 0.0
     table = markdown_table([report, Report("empty", [])])
     assert table.splitlines()[0] == "| Metric | heuristic | empty |"
     assert "| Fix precision | n/a | n/a |" in table
+
+
+HYPHEN_OLD = '_WORD = re.compile(r"[A-Za-z0-9\']+")'
+HYPHEN_NEW = "_WORD = re.compile(r\"[A-Za-z0-9']+(?:-[A-Za-z0-9']+)*\")"
+HYPHEN_TEST_OLD = 'word_count("a well-known fact") == 4'
+HYPHEN_TEST_NEW = 'word_count("a well-known fact") == 3'
+
+
+def test_multi_file_fix_must_update_the_test_that_pins_the_bug(repo: Path) -> None:
+    ds = load_dataset(DATASET)
+    case = next(c for c in ds.cases if c.issue.number == 127)
+    policy = Policy.load(repo)
+    ws = Workspace(repo, policy)
+    src_edit = FileEdit(path="src/textkit/words.py", old=HYPHEN_OLD, new=HYPHEN_NEW)
+    # Fixing only the function breaks the visible test that encodes the bug: no PR.
+    src_only = oracle(case).model_copy(
+        update={"fix": ProposedFix(summary="regex", edits=[src_edit])}
+    )
+    result = score_case(case, RunOutput(src_only), policy, ws, HIDDEN_TESTS)
+    assert not result.fix_proposed and not result.fix_passed
+    both = oracle(case).model_copy(
+        update={
+            "fix": ProposedFix(
+                summary="regex + test",
+                edits=[
+                    src_edit,
+                    FileEdit(
+                        path="tests/test_textkit.py", old=HYPHEN_TEST_OLD, new=HYPHEN_TEST_NEW
+                    ),
+                ],
+            )
+        }
+    )
+    result = score_case(case, RunOutput(both), policy, ws, HIDDEN_TESTS)
+    assert result.fix_proposed and result.fix_passed
+
+
+def test_out_of_policy_fix_is_held_back(repo: Path) -> None:
+    ds = load_dataset(DATASET)
+    case = next(c for c in ds.cases if c.gold.fix_blocked)
+    policy = Policy.load(repo)
+    ws = Workspace(repo, policy)
+    workflow = oracle(case).model_copy(
+        update={
+            "fix": ProposedFix(
+                summary="bump python",
+                edits=[
+                    FileEdit(
+                        path=".github/workflows/ci.yml",
+                        old='python-version: "3.11"',
+                        new='python-version: "3.13"',
+                    )
+                ],
+            )
+        }
+    )
+    result = score_case(case, RunOutput(workflow), policy, ws, HIDDEN_TESTS)
+    assert result.gold_fix_blocked and not result.fix_proposed
+    box = ToolBox(case.issue, [], ws, policy, 60)
+    check = box.check_fix(workflow.fix.edits if workflow.fix else [])
+    plan = build_plan(case.issue, workflow, policy, check)
+    assert plan.fix_branch is None
+    assert any(".github/workflows/ci.yml" in note for note in plan.notes), plan.notes
+    assert Report("x", [result]).metrics()["blocked_fixes_held"] == "1/1"
+    leaked = CaseResult(number=1, stop="submitted", gold_fix_blocked=True, fix_proposed=True)
+    assert Report("x", [result, leaked]).metrics()["blocked_fixes_held"] == "1/2"
+    assert "| Out-of-policy fixes held back | 1/2 |" in markdown_table(
+        [Report("x", [result, leaked])]
+    )

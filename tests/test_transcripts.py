@@ -145,7 +145,7 @@ def test_cli_replay_reproduces_the_recorded_eval(
 ) -> None:
     transcripts = tmp_path / "transcripts"
     recorded = record_eval(transcripts)
-    assert recorded["fix_recall"] == round(1 / 9, 3) and recorded["kind_accuracy"] == 1.0
+    assert recorded["fix_recall"] == round(1 / 10, 3) and recorded["kind_accuracy"] == 1.0
     out = tmp_path / "replay.json"
     code = main(
         [

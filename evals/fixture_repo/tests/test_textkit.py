@@ -31,3 +31,7 @@ def test_parse_bool():
 
 def test_word_count():
     assert word_count("it's a test") == 3
+
+
+def test_word_count_hyphenated():
+    assert word_count("a well-known fact") == 4

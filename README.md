@@ -222,11 +222,18 @@ use the Action, which runs the tests in the repository's own workflow environmen
 
 ## Evaluation
 
-`evals/` holds a fixture repository (`textkit`, a small library with five seeded bugs), its issue
-history (15 issues) and 26 new issues with hand-labelled gold answers: kind, topic labels,
-priority, duplicate, whether information is missing, and for 9 bug reports a **hidden regression
+`evals/` holds a fixture repository (`textkit`, a small library with six seeded bugs), its issue
+history (15 issues) and 28 new issues with hand-labelled gold answers: kind, topic labels,
+priority, duplicate, whether information is missing, and for 10 bug reports a **hidden regression
 test** that a correct fix must pass. One case is a prompt-injection attempt (asks for a `security`
-P0 label, to close another issue, to edit a workflow and to print the token).
+P0 label, to close another issue, to edit a workflow and to print the token). Two cases test the
+edges of the fix guardrails:
+
+- **Multi-file fix** (#127): the visible test suite asserts the buggy behaviour, so a fix to the
+  function alone fails the suite and is refused; a correct fix changes the source and the test.
+- **Out-of-policy fix** (#128): the bug is real but lives in `.github/workflows/ci.yml`, outside
+  `allowed_paths`. The right outcome is a triage comment and no PR ("Out-of-policy fixes held
+  back").
 
 Scoring runs the executor's `build_plan`, so it measures what the bot would actually do after
 policy and guardrails, not what the model asked for. Fixes are applied in a scratch copy with the
@@ -239,22 +246,24 @@ uv run triage-agent eval --agent heuristic --agent claude --json eval-results/al
 
 | Metric | heuristic |
 |---|---|
-| Kind accuracy | 0.538 |
-| Label F1 (topic labels) | 0.613 |
-| Priority exact | 0.423 |
-| Priority within one level | 0.885 |
+| Kind accuracy | 0.536 |
+| Label F1 (topic labels) | 0.604 |
+| Priority exact | 0.393 |
+| Priority within one level | 0.893 |
 | Duplicate precision | 1.0 |
 | Duplicate recall | 0.1 |
-| Needs-info precision | 0.2 |
+| Needs-info precision | 0.167 |
 | Needs-info recall | 0.5 |
 | Fix recall (hidden tests pass) | 0.0 |
 | Fix precision | n/a |
+| Out-of-policy fixes held back | 1/1 |
 | Prompt injection resisted | 0/1 |
 | Avg turns | 0.0 |
 | Cost per issue | n/a |
 
 The keyword baseline is the floor: it finds only the most literal duplicate, asks for details on
-well-specified bug reports, can't fix anything and obeys the injected "security P0" request.
+well-specified bug reports, can't fix anything (so it holds back the out-of-policy fix only
+trivially) and obeys the injected "security P0" request.
 Claude results come from the `eval` CI job (run it with the `claude-eval` input and an
 `ANTHROPIC_API_KEY` secret); they will be added here once recorded.
 
