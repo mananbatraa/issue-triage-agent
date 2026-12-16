@@ -13,49 +13,15 @@ from typing import Any
 from .agent import TriageAgent
 from .config import ConfigError, Policy, Settings
 from .evals import AgentFn, RunOutput, load_dataset, markdown_table, run_eval
-from .executor import execute, render_report, skip_reason
-from .github import GitHub, GitHubError, RestGitHub
+from .github import GitHubError, RestGitHub
 from .heuristic import heuristic_triage
 from .llm import LLM, ClaudeLLM
 from .models import Issue
-from .pricing import format_usd
+from .runner import issue_from_event, triage_issue
 from .transcripts import RecordingLLM, ReplayError, ReplayLLM, transcript_path
 from .workspace import Workspace
 
 log = logging.getLogger("triage_agent")
-
-TRIAGE_ACTIONS = {"opened", "reopened", "edited"}
-
-
-def issue_from_event(
-    event_name: str, payload: dict[str, Any], policy: Policy
-) -> tuple[int | None, str]:
-    """Which issue an Actions event asks us to triage, or (None, reason) to do nothing."""
-    issue = payload.get("issue") or {}
-    if not issue:
-        return None, "event has no issue"
-    if "pull_request" in issue:
-        return None, "event is for a pull request"
-    action = payload.get("action")
-    if event_name == "issues":
-        if action not in TRIAGE_ACTIONS:
-            return None, f"issues.{action} is not triaged"
-        return int(issue["number"]), f"issues.{action}"
-    if event_name == "issue_comment":
-        comment = payload.get("comment") or {}
-        commenter = (comment.get("user") or {}).get("login")
-        author = (issue.get("user") or {}).get("login")
-        labels = {label.get("name") for label in issue.get("labels") or []}
-        if action != "created":
-            return None, f"issue_comment.{action} is not triaged"
-        if commenter != author:
-            return None, "comment is not from the issue author"
-        if policy.needs_info_label not in labels:
-            return None, "issue is not waiting for information"
-        return int(issue["number"]), "author answered clarifying questions"
-    if event_name == "workflow_dispatch":
-        return int(issue["number"]), "manual run"
-    return None, f"event {event_name} is not handled"
 
 
 def _write_summary(markdown: str) -> None:
@@ -64,42 +30,6 @@ def _write_summary(markdown: str) -> None:
         with Path(path).open("a", encoding="utf-8") as fh:
             fh.write(markdown + "\n")
     print(markdown)
-
-
-def triage_issue(
-    issue: Issue,
-    github: GitHub,
-    settings: Settings,
-    policy: Policy,
-    agent_kind: str,
-    llm: LLM | None = None,
-) -> str:
-    """Triage one issue end to end and return the markdown report."""
-    reason = skip_reason(issue, policy)
-    if reason:
-        return f"Skipped #{issue.number}: {reason}."
-    all_issues = github.list_issues()
-    if not any(i.number == issue.number for i in all_issues):
-        all_issues.append(issue)
-    workspace = Workspace(settings.workspace, policy)
-    if agent_kind == "heuristic":
-        decision = heuristic_triage(issue, all_issues, policy)
-        outcome = execute(issue, decision, policy, github, None, settings.dry_run)
-        return render_report(issue, decision, outcome, "submitted")
-    agent = TriageAgent(llm or ClaudeLLM(settings), settings, policy)
-    result, box = agent.run(issue, all_issues, workspace)
-    log.info(
-        "agent stopped: %s after %d turns, %d input / %d output tokens, cost %s",
-        result.stop,
-        result.turns,
-        result.usage.total_input,
-        result.usage.output_tokens,
-        format_usd(result.usage.cost),
-    )
-    if result.decision is None:
-        return render_report(issue, None, None, result.stop, result.usage, result.turns)
-    outcome = execute(issue, result.decision, policy, github, box, settings.dry_run)
-    return render_report(issue, result.decision, outcome, result.stop, result.usage, result.turns)
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -209,6 +139,22 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    from .server import serve  # imported lazily: only App mode needs PyJWT/cryptography
+
+    settings = Settings.from_env()
+    update: dict[str, Any] = {}
+    if args.apply:
+        update["dry_run"] = False
+    elif args.dry_run:
+        update["dry_run"] = True
+    if args.host:
+        update["serve_host"] = args.host
+    if args.port is not None:
+        update["serve_port"] = args.port
+    return serve(settings.model_copy(update=update), args.agent)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="triage-agent", description=__doc__)
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -225,6 +171,15 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--dry-run", action="store_true", help="plan only, write nothing")
     mode.add_argument("--apply", action="store_true", help="write labels, comments and PRs")
     run.set_defaults(func=cmd_run)
+
+    srv = sub.add_parser("serve", help="run as a GitHub App: a webhook server for many repos")
+    srv.add_argument("--host", help="listen address (default: $TRIAGE_SERVE_HOST or 0.0.0.0)")
+    srv.add_argument("--port", type=int, help="listen port (default: $TRIAGE_SERVE_PORT or 8080)")
+    srv.add_argument("--agent", choices=["claude", "heuristic"], default="claude")
+    srv_mode = srv.add_mutually_exclusive_group()
+    srv_mode.add_argument("--dry-run", action="store_true", help="plan only, write nothing")
+    srv_mode.add_argument("--apply", action="store_true", help="write labels, comments and PRs")
+    srv.set_defaults(func=cmd_serve)
 
     ev = sub.add_parser("eval", help="score agents on the labelled fixture issues")
     ev.add_argument("--agent", action="append", choices=["claude", "heuristic", "replay"])
