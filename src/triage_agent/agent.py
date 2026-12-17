@@ -108,6 +108,17 @@ class TriageAgent:
             if last_turn:
                 results.append({"type": "text", "text": "This is your last turn. " + NUDGE})
             messages.append({"role": "user", "content": results})
-            if usage.total_input > self.settings.max_input_tokens:
+            if self._over_budget(usage):
                 return AgentResult(None, "budget", turn, usage, names), box
         return AgentResult(None, "max_turns", self.settings.max_turns, usage, names), box
+
+    def _over_budget(self, usage: Usage) -> bool:
+        """Token budget, plus the dollar cap when one is set.
+
+        Only priced responses count towards the dollar cap; a response from an unpriced model is
+        still bounded by the token budget.
+        """
+        if usage.total_input > self.settings.max_input_tokens:
+            return True
+        cap = self.settings.max_cost_usd
+        return cap is not None and usage.cost_usd >= cap

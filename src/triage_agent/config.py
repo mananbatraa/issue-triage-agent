@@ -37,6 +37,19 @@ def _int(value: str, name: str, minimum: int = 0) -> int:
     return parsed
 
 
+def _cost(value: str, name: str) -> float | None:
+    """A dollar amount, or None (no cap) when empty."""
+    if not value.strip():
+        return None
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a dollar amount, got {value!r}") from exc
+    if not parsed > 0 or parsed == float("inf"):
+        raise ConfigError(f"{name} must be a positive dollar amount, got {value!r}")
+    return parsed
+
+
 class Settings(BaseModel):
     """Process-level settings. Everything comes from environment variables (see .env.example)."""
 
@@ -50,6 +63,8 @@ class Settings(BaseModel):
     max_turns: int = 12
     max_input_tokens: int = 400_000
     max_output_tokens: int = 16_000
+    max_cost_usd: float | None = None
+    """Per-issue spend cap; None means only the token budget applies."""
     fallbacks: bool = True
     dry_run: bool = True
     workspace: Path = Path()
@@ -84,6 +99,7 @@ class Settings(BaseModel):
             max_output_tokens=_int(
                 e.get("TRIAGE_MAX_OUTPUT_TOKENS", "16000"), "TRIAGE_MAX_OUTPUT_TOKENS", 1024
             ),
+            max_cost_usd=_cost(e.get("TRIAGE_MAX_COST_USD", ""), "TRIAGE_MAX_COST_USD"),
             fallbacks=_bool(e.get("TRIAGE_FALLBACKS", "true"), "TRIAGE_FALLBACKS"),
             dry_run=_bool(e.get("TRIAGE_DRY_RUN", "true"), "TRIAGE_DRY_RUN"),
             workspace=Path(e.get("GITHUB_WORKSPACE", ".")),

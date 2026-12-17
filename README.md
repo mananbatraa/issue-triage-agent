@@ -127,6 +127,7 @@ fix:
 | `model` | `claude-opus-5-5` | |
 | `effort` | `high` | `low` to `max` |
 | `max-turns` | `12` | |
+| `max-cost-usd` | | per-issue dollar cap (`TRIAGE_MAX_COST_USD`) |
 | `event-path`, `event-name`, `issue` | from the event | for manual runs and tests |
 
 ### Environment variables
@@ -141,6 +142,7 @@ fix:
 | `TRIAGE_MAX_TURNS` | `12` | |
 | `TRIAGE_MAX_INPUT_TOKENS` | `400000` | per-issue budget, cache reads included |
 | `TRIAGE_MAX_OUTPUT_TOKENS` | `16000` | per response |
+| `TRIAGE_MAX_COST_USD` | unset | per-issue spend cap in dollars (priced responses only); stops with `budget` like the token cap |
 | `TRIAGE_FALLBACKS` | `true` | server-side refusal fallback |
 | `TRIAGE_DRY_RUN` | `true` | |
 | `TRIAGE_TEST_TIMEOUT` | `300` | seconds per test run |
@@ -342,7 +344,7 @@ than `TRIAGE_GITHUB_MAX_WAIT` fails fast instead of holding the Actions job.
 
 ```bash
 uv sync
-uv run pytest             # 267 tests; GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
+uv run pytest             # GitHub and Claude are mocked (httpx2 MockTransport, ScriptedLLM)
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run triage-agent eval  # heuristic baseline on the fixture issues
 docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --help
@@ -350,7 +352,10 @@ docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --hel
 
 ```
 src/triage_agent/
+  cli.py          `triage-agent run | serve | eval`
   agent.py        bounded tool-use loop -> TriageDecision
+  prompts.py      deterministic system prompt (cached prefix across issues)
+  models.py       domain types shared by agent, executor and evals
   tools.py        tool schemas, read-only tools, try_fix, submit_triage validation
   llm.py          LLM protocol, Claude implementation, scripted fake
   executor.py     policy -> plan -> GitHub writes (or dry-run report)

@@ -51,4 +51,4 @@ ignore = ["S603", "S607", "S101", "RUF001"]
 [tool.mypy]
 strict = true
 python_version = "3.12"
-files = ["src"]
+files = ["src", "tests"]

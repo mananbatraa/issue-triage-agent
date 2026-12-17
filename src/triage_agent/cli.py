@@ -1,4 +1,4 @@
-"""Command line: `triage-agent run` (the Action entry point) and `triage-agent eval`."""
+"""Command line: `triage-agent run` (the Action), `serve` (the GitHub App) and `eval`."""
 
 from __future__ import annotations
 

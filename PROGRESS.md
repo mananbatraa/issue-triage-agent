@@ -112,3 +112,40 @@ Next (final run, Dec 16 10:40 PM):
   `tests/test_cli.py` importing `issue_from_event` via `cli` instead of `runner`): fix and add
   `tests` to `[tool.mypy] files`.
 - Real Claude eval still needs the `ANTHROPIC_API_KEY` secret (no key in the sandbox).
+
+## Run 5 (Dec 16, 4:40 PM): typed package, dollar budget
+
+Done:
+- Found the reason tests failed mypy: the package shipped no `py.typed`, so every
+  `triage_agent` import was untyped for consumers (74 errors). Added the marker, fixed the
+  remaining 6 strict errors in tests, and `[tool.mypy] files` now covers `src` and `tests`
+  (CI's `uv run mypy` checks both). Packaging test asserts the marker exists.
+- `TRIAGE_MAX_COST_USD` (action input `max-cost-usd`): per-issue spend cap checked after each
+  turn alongside the token budget; stops with `budget`. Only priced responses count (an unpriced
+  model is still bounded by the token budget). Unset or empty means no cap; zero/negative/inf/nan
+  are rejected with a ConfigError. README config + inputs tables, .env.example.
+
+Test status: 281 pytest passing locally; ruff, ruff format and mypy --strict (src + tests) clean.
+
+Next (final run, Dec 16 10:40 PM):
+- Polish: README review end to end; final CI check.
+- Real Claude eval still needs the `ANTHROPIC_API_KEY` secret (no key in the sandbox).
+
+## Run 6 (Dec 16, 10:40 PM): final polish
+
+Done:
+- Run 5's commits had been pushed only to a side branch (auto mode blocked the push to main);
+  this run builds on them.
+- `tests/test_docs.py` README drift tests: the heuristic eval table must equal a fresh eval run,
+  dataset counts (history, cases, fixable bugs, seeded bugs) must match `evals/`, every
+  `action.yml` input must be in the inputs table with its default (and no unknown ones), the
+  module map must list every module, and no hard-coded test count in the README.
+- They found three real gaps: `cli.py`, `models.py` and `prompts.py` were missing from the module
+  map, and the README still said 267 tests. Fixed; `cli.py` docstring now mentions `serve`.
+
+Test status: 286 pytest passing locally; ruff, ruff format and mypy --strict (src + tests) clean.
+ALL TESTS PASSING.
+
+Open items for a future session (the slot is finished):
+- Record a real Claude eval (`ANTHROPIC_API_KEY` repo secret, workflow_dispatch `claude-eval`),
+  commit `evals/transcripts`, add the Claude column and cost per issue to the README.

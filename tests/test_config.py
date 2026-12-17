@@ -93,3 +93,14 @@ def test_empty_policy_file_is_defaults(tmp_path: Path) -> None:
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github" / "triage-agent.yml").write_text("")
     assert Policy.load(tmp_path) == Policy()
+
+
+@pytest.mark.parametrize(("raw", "want"), [("", None), ("0.5", 0.5), (" 2 ", 2.0)])
+def test_max_cost_usd(raw: str, want: float | None) -> None:
+    assert Settings.from_env({"TRIAGE_MAX_COST_USD": raw}).max_cost_usd == want
+
+
+@pytest.mark.parametrize("raw", ["abc", "0", "-1", "inf", "nan"])
+def test_max_cost_usd_rejects_bad_values(raw: str) -> None:
+    with pytest.raises(ConfigError, match="TRIAGE_MAX_COST_USD"):
+        Settings.from_env({"TRIAGE_MAX_COST_USD": raw})
