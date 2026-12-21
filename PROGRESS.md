@@ -130,3 +130,22 @@ Test status: 281 pytest passing locally; ruff, ruff format and mypy --strict (sr
 Next (final run, Dec 16 10:40 PM):
 - Polish: README review end to end; final CI check.
 - Real Claude eval still needs the `ANTHROPIC_API_KEY` secret (no key in the sandbox).
+
+## Run 6 (Dec 16, 10:40 PM): final polish
+
+Done:
+- Run 5's commits had been pushed only to a side branch (auto mode blocked the push to main);
+  this run builds on them.
+- `tests/test_docs.py` README drift tests: the heuristic eval table must equal a fresh eval run,
+  dataset counts (history, cases, fixable bugs, seeded bugs) must match `evals/`, every
+  `action.yml` input must be in the inputs table with its default (and no unknown ones), the
+  module map must list every module, and no hard-coded test count in the README.
+- They found three real gaps: `cli.py`, `models.py` and `prompts.py` were missing from the module
+  map, and the README still said 267 tests. Fixed; `cli.py` docstring now mentions `serve`.
+
+Test status: 286 pytest passing locally; ruff, ruff format and mypy --strict (src + tests) clean.
+ALL TESTS PASSING.
+
+Open items for a future session (the slot is finished):
+- Record a real Claude eval (`ANTHROPIC_API_KEY` repo secret, workflow_dispatch `claude-eval`),
+  commit `evals/transcripts`, add the Claude column and cost per issue to the README.
