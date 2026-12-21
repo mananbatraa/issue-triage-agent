@@ -86,8 +86,9 @@ def test_record_round_trip() -> None:
 def test_recording_then_replay_serves_the_same_responses(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     rec = RecordingLLM(ScriptedLLM([text_reply("a"), text_reply("b")]), path)
-    m1 = [{"role": "user", "content": "one"}]
-    m2 = [*m1, {"role": "assistant", "content": [{"type": "text", "text": "a"}]}]
+    m1: list[dict[str, Any]] = [{"role": "user", "content": "one"}]
+    reply_a = {"role": "assistant", "content": [{"type": "text", "text": "a"}]}
+    m2: list[dict[str, Any]] = [*m1, reply_a]
     assert rec.complete(SYSTEM, m1, TOOLS).text == "a"
     assert rec.complete(SYSTEM, m2, TOOLS).text == "b"
     assert len(load_records(path)) == 2

@@ -127,6 +127,7 @@ fix:
 | `model` | `claude-opus-5-5` | |
 | `effort` | `high` | `low` to `max` |
 | `max-turns` | `12` | |
+| `max-cost-usd` | | per-issue dollar cap (`TRIAGE_MAX_COST_USD`) |
 | `event-path`, `event-name`, `issue` | from the event | for manual runs and tests |
 
 ### Environment variables
@@ -141,6 +142,7 @@ fix:
 | `TRIAGE_MAX_TURNS` | `12` | |
 | `TRIAGE_MAX_INPUT_TOKENS` | `400000` | per-issue budget, cache reads included |
 | `TRIAGE_MAX_OUTPUT_TOKENS` | `16000` | per response |
+| `TRIAGE_MAX_COST_USD` | unset | per-issue spend cap in dollars (priced responses only); stops with `budget` like the token cap |
 | `TRIAGE_FALLBACKS` | `true` | server-side refusal fallback |
 | `TRIAGE_DRY_RUN` | `true` | |
 | `TRIAGE_TEST_TIMEOUT` | `300` | seconds per test run |

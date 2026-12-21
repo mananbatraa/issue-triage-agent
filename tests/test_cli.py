@@ -5,10 +5,11 @@ from typing import Any
 import pytest
 from conftest import DATASET, FIXTURE_REPO, HIDDEN_TESTS, make_issue
 
-from triage_agent.cli import issue_from_event, main, triage_issue
+from triage_agent.cli import main
 from triage_agent.config import Policy, Settings
 from triage_agent.fake_github import FakeGitHub
 from triage_agent.llm import ScriptedLLM, tool_use
+from triage_agent.runner import issue_from_event, triage_issue
 
 POLICY = Policy()
 
