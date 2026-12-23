@@ -77,4 +77,7 @@ runs:
         if [ -n "$INPUT_EVENT_PATH" ]; then args+=(--event "$INPUT_EVENT_PATH"); fi
         if [ -n "$INPUT_EVENT_NAME" ]; then args+=(--event-name "$INPUT_EVENT_NAME"); fi
         if [ -n "$INPUT_ISSUE" ]; then args+=(--issue "$INPUT_ISSUE"); fi
-        uv run --frozen --no-dev --project "$GITHUB_ACTION_PATH" triage-agent "${args[@]}"
+        # Not through uv's run command: it would put the agent's own Python first on PATH, and
+        # fix.test_command needs the one the workflow set up.
+        uv sync --quiet --frozen --no-dev --project "$GITHUB_ACTION_PATH"
+        "$GITHUB_ACTION_PATH/.venv/bin/triage-agent" "${args[@]}"
