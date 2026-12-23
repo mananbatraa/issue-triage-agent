@@ -20,6 +20,7 @@ from .executor import Plan, build_plan
 from .guardrails import find_secrets
 from .models import Issue, Priority, TriageDecision, Usage
 from .pricing import format_usd
+from .sandbox import SandboxConfig
 from .tools import FixCheck, ToolBox
 from .workspace import Workspace
 
@@ -282,9 +283,10 @@ def run_eval(
     repo: Path,
     hidden_tests: Path,
     concurrency: int = 1,
+    sandbox_config: SandboxConfig | None = None,
 ) -> Report:
     policy = Policy.load(repo)
-    workspace = Workspace(repo, policy)
+    workspace = Workspace(repo, policy, sandbox_config)
 
     def one(case: Case) -> CaseResult:
         out = agent(case.issue, dataset.history_for(case), workspace)

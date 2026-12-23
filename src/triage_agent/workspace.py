@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import logging
 import os
 import re
 import shutil
@@ -11,9 +12,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import sandbox
 from .config import Policy
 from .guardrails import PathError, is_denied, normalize_path
 from .models import FileEdit
+from .sandbox import SandboxConfig
+
+log = logging.getLogger(__name__)
 
 SKIP_DIRS = frozenset(
     {
@@ -36,13 +41,12 @@ ENV_PASSTHROUGH = (
     "HOME",
     "LANG",
     "LC_ALL",
-    "TMPDIR",
     "VIRTUAL_ENV",
     "PYTHONPATH",
     "TERM",
     "SYSTEMROOT",
 )
-"""The only variables a test run inherits; tokens and API keys never reach patched code."""
+"""The only variables a test run inherits. The sandbox keeps it from reading the others back."""
 
 
 class WorkspaceError(ValueError):
@@ -72,9 +76,12 @@ class Patch:
 
 
 class Workspace:
-    def __init__(self, root: Path, policy: Policy) -> None:
+    def __init__(
+        self, root: Path, policy: Policy, sandbox_config: SandboxConfig | None = None
+    ) -> None:
         self.root = root.resolve()
         self.policy = policy
+        self.sandbox = sandbox_config or SandboxConfig()
 
     def _resolve(self, path: str) -> tuple[str, Path]:
         try:
@@ -202,19 +209,51 @@ class Workspace:
                 dest.write_text(content, encoding="utf-8")
             env = {k: os.environ[k] for k in ENV_PASSTHROUGH if k in os.environ}
             env["PYTHONDONTWRITEBYTECODE"] = "1"
-            try:
-                proc = subprocess.run(
-                    self.policy.fix.test_command,
-                    cwd=target,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_s,
-                    check=False,
+            for variable, name in (("TMPDIR", "tmp"), ("XDG_CACHE_HOME", "cache")):
+                (Path(tmp) / name).mkdir()
+                env[variable] = str(Path(tmp) / name)
+            if (target / "src").is_dir():
+                # An editable install points at the original checkout; without this the tests
+                # would import the unpatched code from there.
+                env["PYTHONPATH"] = os.pathsep.join(
+                    p for p in (str(target / "src"), env.get("PYTHONPATH")) if p
                 )
-            except subprocess.TimeoutExpired as exc:
-                out = exc.stdout if isinstance(exc.stdout, str) else ""
-                return TestRun(False, None, out, timed_out=True)
-            except FileNotFoundError as exc:
-                return TestRun(False, None, f"test command not found: {exc}")
-            return TestRun(proc.returncode == 0, proc.returncode, proc.stdout + proc.stderr)
+            command = self.policy.fix.test_command
+            if not self.sandbox.enabled:
+                return _run_unconfined(command, target, env, timeout_s)
+            result = sandbox.run(
+                command,
+                cwd=target,
+                env=env,
+                timeout_s=timeout_s,
+                write=[Path(tmp)],
+                checkout=self.root,
+                config=self.sandbox,
+            )
+            if result.error:
+                log.error("no tests were run: %s", result.error)
+                return TestRun(False, None, f"{result.output}{result.error}")
+            return TestRun(
+                result.exit_code == 0, result.exit_code, result.output, timed_out=result.timed_out
+            )
+
+
+def _run_unconfined(command: list[str], cwd: Path, env: dict[str, str], timeout_s: int) -> TestRun:
+    """TRIAGE_SANDBOX=off: for machines without Landlock where the operator accepts the risk."""
+    try:
+        proc = subprocess.run(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout if isinstance(exc.stdout, str) else ""
+        return TestRun(False, None, out, timed_out=True)
+    except FileNotFoundError as exc:
+        return TestRun(False, None, f"test command not found: {exc}")
+    return TestRun(proc.returncode == 0, proc.returncode, proc.stdout + proc.stderr)

@@ -10,6 +10,8 @@ from typing import Annotated, Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from .sandbox import SandboxConfig
+
 DEFAULT_MODEL = "claude-opus-5-5"
 POLICY_PATH = ".github/triage-agent.yml"
 
@@ -35,6 +37,21 @@ def _int(value: str, name: str, minimum: int = 0) -> int:
     if parsed < minimum:
         raise ConfigError(f"{name} must be >= {minimum}, got {parsed}")
     return parsed
+
+
+def _sandbox(env: Mapping[str, str]) -> SandboxConfig:
+    mode = env.get("TRIAGE_SANDBOX", "").strip().lower() or "required"
+    if mode not in {"required", "off"}:
+        raise ConfigError(f"TRIAGE_SANDBOX must be required|off, got {mode!r}")
+    extra = tuple(p for p in env.get("TRIAGE_SANDBOX_READ", "").split(os.pathsep) if p)
+    for path in extra:
+        if not Path(path).expanduser().is_absolute():
+            raise ConfigError(f"TRIAGE_SANDBOX_READ needs absolute paths, got {path!r}")
+    return SandboxConfig(
+        enabled=mode == "required",
+        network=_bool(env.get("TRIAGE_SANDBOX_NETWORK", "false"), "TRIAGE_SANDBOX_NETWORK"),
+        extra_read=extra,
+    )
 
 
 def _cost(value: str, name: str) -> float | None:
@@ -69,6 +86,9 @@ class Settings(BaseModel):
     dry_run: bool = True
     workspace: Path = Path()
     test_timeout_s: int = 300
+    sandbox: SandboxConfig = SandboxConfig()
+    """Set by the operator, not the repository's policy file: in App mode that file belongs to
+    whoever installed the App, and must not be able to widen what its own tests can reach."""
     github_max_retries: int = 4
     github_max_wait_s: int = 90
     app_id: str | None = None
@@ -104,6 +124,7 @@ class Settings(BaseModel):
             dry_run=_bool(e.get("TRIAGE_DRY_RUN", "true"), "TRIAGE_DRY_RUN"),
             workspace=Path(e.get("GITHUB_WORKSPACE", ".")),
             test_timeout_s=_int(e.get("TRIAGE_TEST_TIMEOUT", "300"), "TRIAGE_TEST_TIMEOUT", 1),
+            sandbox=_sandbox(e),
             github_max_retries=_int(
                 e.get("TRIAGE_GITHUB_MAX_RETRIES", "4"), "TRIAGE_GITHUB_MAX_RETRIES", 0
             ),

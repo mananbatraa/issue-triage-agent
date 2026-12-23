@@ -70,7 +70,7 @@ def triage_issue(
     all_issues = github.list_issues()
     if not any(i.number == issue.number for i in all_issues):
         all_issues.append(issue)
-    workspace = Workspace(settings.workspace, policy)
+    workspace = Workspace(settings.workspace, policy, settings.sandbox)
     if agent_kind == "heuristic":
         decision = heuristic_triage(issue, all_issues, policy)
         outcome = execute(issue, decision, policy, github, None, settings.dry_run)

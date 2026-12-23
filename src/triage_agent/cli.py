@@ -1,4 +1,5 @@
-"""Command line: `triage-agent run` (the Action), `serve` (the GitHub App) and `eval`."""
+"""Command line: `triage-agent run` (the Action), `serve` (the GitHub App), `eval`
+and `sandbox-check`."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from .heuristic import heuristic_triage
 from .llm import LLM, ClaudeLLM
 from .models import Issue
 from .runner import issue_from_event, triage_issue
+from .sandbox import self_check
 from .transcripts import RecordingLLM, ReplayError, ReplayLLM, transcript_path
 from .workspace import Workspace
 
@@ -119,7 +121,15 @@ def cmd_eval(args: argparse.Namespace) -> int:
         else:
             fn, label, concurrency = replay, f"replay ({replay_dir})", args.concurrency
         reports.append(
-            run_eval(label, fn, dataset, repo, Path(args.hidden_tests), concurrency=concurrency)
+            run_eval(
+                label,
+                fn,
+                dataset,
+                repo,
+                Path(args.hidden_tests),
+                concurrency=concurrency,
+                sandbox_config=settings.sandbox,
+            )
         )
     table = markdown_table(reports)
     _write_summary(table)
@@ -137,6 +147,13 @@ def cmd_eval(args: argparse.Namespace) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("[" + ",\n".join(r.to_json() for r in reports) + "]\n", encoding="utf-8")
     return 0
+
+
+def cmd_sandbox_check(_args: argparse.Namespace) -> int:
+    ok, report = self_check(Settings.from_env().sandbox)
+    print(report)
+    print("sandbox ok" if ok else "sandbox NOT ok: fixes will be refused or are not contained")
+    return 0 if ok else 1
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -180,6 +197,11 @@ def build_parser() -> argparse.ArgumentParser:
     srv_mode.add_argument("--dry-run", action="store_true", help="plan only, write nothing")
     srv_mode.add_argument("--apply", action="store_true", help="write labels, comments and PRs")
     srv.set_defaults(func=cmd_serve)
+
+    check = sub.add_parser(
+        "sandbox-check", help="attack the test sandbox from inside and report what was blocked"
+    )
+    check.set_defaults(func=cmd_sandbox_check)
 
     ev = sub.add_parser("eval", help="score agents on the labelled fixture issues")
     ev.add_argument("--agent", action="append", choices=["claude", "heuristic", "replay"])

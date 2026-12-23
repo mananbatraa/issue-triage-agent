@@ -223,7 +223,9 @@ class ToolBox:
             lambda p: self.workspace.run_tests(p, timeout_s=self.test_timeout_s)
         )
         tests = runner(patch)
-        result = FixCheck(tests.passed, patch, [] if tests.passed else ["tests failed"], tests)
+        never_ran = tests.exit_code is None and not tests.timed_out
+        failure = "tests could not be run" if never_ran else "tests failed"
+        result = FixCheck(tests.passed, patch, [] if tests.passed else [failure], tests)
         self.fix_checks[key] = result
         return result
 
