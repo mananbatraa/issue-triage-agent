@@ -59,12 +59,60 @@ flowchart LR
 | Fix files must match `fix.allowed_paths`; `.github/**`, `.git/**`, `.env*`, keys, `secrets/**` are always off limits (also for reading) | `guardrails.check_fix_paths`, `Workspace._resolve` |
 | At most `fix.max_files` files and `fix.max_changed_lines` changed lines | `guardrails.check_diff` |
 | No secrets in added lines or in comments (AWS, GitHub, Anthropic, Slack, Google keys, private keys, hard-coded passwords) | `guardrails.find_secrets` |
-| Tests must pass in a scratch copy; the test process gets only `PATH`, `HOME`, locale and venv variables, so tokens and API keys never reach patched code | `Workspace.run_tests` |
+| Tests must pass in a scratch copy, inside a kernel-enforced [sandbox](#test-sandbox): no secrets, no network, no writes elsewhere, no process left behind | `Workspace.run_tests`, `sandbox.run` |
 | Path traversal and symlinks that leave the checkout are refused | `guardrails.normalize_path`, `Workspace._resolve` |
 | Only allowlisted labels; duplicate action only above a confidence threshold | `guardrails.filter_labels`, `executor.build_plan` |
 | P0s are never auto-fixed; fix PRs are drafts by default | `executor._fix_allowed` |
 | Dry run is the default everywhere (`TRIAGE_DRY_RUN=true`, action input `dry-run: "true"`) | `config.Settings`, `action.yml` |
 | Turn limit and input-token budget per issue | `TriageAgent.run` |
+
+### Test sandbox
+
+To check a fix, the agent has to run code a model wrote after reading an issue a stranger wrote.
+Scrubbing the environment does not contain that code: it runs as the agent's user, so it could
+read the API key back from `/proc/<agent pid>/environ` or the token that `actions/checkout` stores
+in `.git/config`, and post either anywhere. In App mode the same trick would let one repository's
+test command take the App's private key, and with it every other installation.
+
+Every test run therefore goes through a small launcher (`sandbox_exec.py`, standard library only)
+that confines the command before starting it:
+
+| Attack | Stopped by |
+|---|---|
+| Read the agent's environment or memory through `/proc` | Landlock (a confined process can't inspect one outside) |
+| Read `.git/config`, `~/.config/gh`, `~/.aws`, a mounted App key, another job's checkout | Landlock allowlist: system directories, toolchains and the scratch copy only |
+| Change the real checkout, or anything outside the scratch copy | Landlock |
+| Send data out, reach the cloud metadata service or the Docker socket | seccomp: no `socket`, `connect` or `io_uring` |
+| `sudo` (passwordless on GitHub's runners) or root in a container | `no_new_privs`, every capability dropped |
+| Leave a daemon running, or stall the agent past the timeout | The launcher is a subreaper and kills every descendant |
+| Exhaust the agent's memory with output | Only the last 1 MB is kept |
+
+It needs no root, no extra packages and no container flags, only Linux 6.2 or newer with Landlock
+enabled, which covers GitHub's Ubuntu runners. `triage-agent sandbox-check` runs these attacks from
+inside the sandbox and prints what was blocked; CI runs it on a hosted runner and inside the image:
+
+```
+$ triage-agent sandbox-check
+blocked	read the agent's environment
+blocked	read the agent's memory
+blocked	read the git token in the checkout
+blocked	list the home directory
+blocked	write outside the scratch copy
+blocked	open a network connection
+blocked	talk to the Docker socket
+works	write in the scratch copy
+sandbox ok
+```
+
+The launcher adds about 0.1 s to a test run. It fails closed: where the sandbox can't be set up, no tests run and no fix is accepted.
+`TRIAGE_SANDBOX=off` opts out, for example to run the evals on macOS. These settings are
+environment variables and not part of `.github/triage-agent.yml` on purpose: in App mode that file
+belongs to whoever installed the App.
+
+What test suites need to know: temporary files belong in `$TMPDIR` (`/tmp` itself is off limits),
+servers on localhost need `TRIAGE_SANDBOX_NETWORK=true`, and Unix sockets are blocked even then.
+Not covered: CPU and memory limits (use the runner's or the container's), and files that are in
+the checkout itself, which the tests can read.
 
 ## Use it in a repository
 
@@ -146,6 +194,9 @@ fix:
 | `TRIAGE_FALLBACKS` | `true` | server-side refusal fallback |
 | `TRIAGE_DRY_RUN` | `true` | |
 | `TRIAGE_TEST_TIMEOUT` | `300` | seconds per test run |
+| `TRIAGE_SANDBOX` | `required` | `off` runs tests unconfined ([test sandbox](#test-sandbox)) |
+| `TRIAGE_SANDBOX_NETWORK` | `false` | let test runs use TCP and UDP |
+| `TRIAGE_SANDBOX_READ` | | more absolute paths tests may read, separated by `:` |
 | `TRIAGE_GITHUB_MAX_RETRIES` | `4` | retries for rate limits, and for 5xx/network errors on idempotent calls |
 | `TRIAGE_GITHUB_MAX_WAIT` | `90` | longest single rate-limit wait in seconds; a longer one fails fast |
 
@@ -330,6 +381,10 @@ than `TRIAGE_GITHUB_MAX_WAIT` fails fast instead of holding the Actions job.
   confirm with `get_issue`, and the executor only acts above `duplicate_threshold`.
 - **Fixes are search/replace edits**, not whole files: they must match exactly once, keep diffs
   small and reviewable, and fail loudly when the model misremembers the code.
+- **Landlock and seccomp instead of a container per test run.** The agent already runs inside an
+  Actions job or a container, where starting another one needs the Docker socket (root on the
+  host) and user namespaces are often disabled. The kernel's unprivileged sandboxing works in both
+  places, and reuses the toolchain the workflow installed.
 - **Commits through the Git Data API** (blobs, tree, commit, ref), so opening a fix PR needs no
   push credentials in the checkout and works the same against the fake in tests.
 - **App mode reuses the Action path.** `serve` only adds transport (signed webhooks,
@@ -352,7 +407,7 @@ docker build -t issue-triage-agent . && docker run --rm issue-triage-agent --hel
 
 ```
 src/triage_agent/
-  cli.py          `triage-agent run | serve | eval`
+  cli.py          `triage-agent run | serve | eval | sandbox-check`
   agent.py        bounded tool-use loop -> TriageDecision
   prompts.py      deterministic system prompt (cached prefix across issues)
   models.py       domain types shared by agent, executor and evals
@@ -361,6 +416,8 @@ src/triage_agent/
   executor.py     policy -> plan -> GitHub writes (or dry-run report)
   guardrails.py   paths, diff limits, secret scanning, label allowlist
   workspace.py    checkout access, search/replace patches, sandboxed test runs
+  sandbox.py      what a test run may touch, and `sandbox-check`
+  sandbox_exec.py launcher: Landlock, seccomp, timeout, process cleanup
   similarity.py   TF-IDF duplicate candidates
   github.py       GitHub protocol + REST client; fake_github.py in-memory fake
   github_app.py   app JWTs, cached installation tokens, safe repository tarball download

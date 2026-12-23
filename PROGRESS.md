@@ -149,3 +149,29 @@ ALL TESTS PASSING.
 Open items for a future session (the slot is finished):
 - Record a real Claude eval (`ANTHROPIC_API_KEY` repo secret, workflow_dispatch `claude-eval`),
   commit `evals/transcripts`, add the Claude column and cost per issue to the README.
+
+## Improvement run (Dec 23, 1:20 PM): kernel-enforced test sandbox
+
+Found:
+- Scrubbing the environment did not keep secrets from patched code. The test process ran as the
+  agent's user, so it could read `/proc/<agent>/environ` (API key, GitHub token, webhook secret,
+  App key), the token `actions/checkout` stores in `.git/config`, and the home directory, with
+  the network open. Reproduced before the change; now covered by `tests/test_sandbox.py`.
+- In the Action, `uv run --project` put the agent's own venv first on PATH, so `python -m pytest`
+  used a Python without pytest or the repository's packages and no Python fix could pass.
+- With an editable install and a `src/` layout, tests imported the original checkout and not the
+  patched copy.
+
+Done:
+- `sandbox_exec.py` (launcher, stdlib only: Landlock, seccomp, no_new_privs, capability drop,
+  timeout, subreaper cleanup) and `sandbox.py` (read allowlist, output cap, `sandbox-check`).
+  Fails closed. Operator-only settings `TRIAGE_SANDBOX`, `TRIAGE_SANDBOX_NETWORK`,
+  `TRIAGE_SANDBOX_READ`. CI runs `sandbox-check` on the runner and inside the image.
+- `action.yml` calls the venv's entry point directly; the scratch copy's `src` leads PYTHONPATH;
+  a run that never started is reported as "tests could not be run", not "tests failed".
+
+Test status: 313 pytest passing locally; ruff, ruff format and mypy --strict clean.
+
+Next:
+- CPU and memory limits for test runs (cgroup v2 where delegated).
+- Real Claude eval still needs the `ANTHROPIC_API_KEY` secret.
